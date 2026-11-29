@@ -1,10 +1,10 @@
 import { z } from "zod";
-import { isFalUrl } from "@/lib/ai";
+import { isRef } from "@/lib/storage";
 import { BRAND, OFFERS } from "@/lib/offers";
 import { getStory } from "@/lib/stories";
 import { siteUrl, stripe } from "@/lib/stripe";
 
-const falUrl = z.string().max(450).refine(isFalUrl, "invalid url");
+const ref = z.string().refine(isRef, "invalid asset");
 
 const Order = z.object({
   story: z.string(),
@@ -13,9 +13,9 @@ const Order = z.object({
   relationship: z.string().max(40),
   occasion: z.string().max(40),
   email: z.email().max(200),
-  photoUrl: falUrl,
-  avatarUrl: falUrl,
-  sceneUrls: z.array(falUrl).max(5),
+  photoRef: ref,
+  avatarRef: ref,
+  sceneRefs: z.array(ref).max(5),
 });
 
 // Creates a Stripe Checkout session. The whole order lives in the session metadata,
@@ -56,9 +56,9 @@ export async function POST(request: Request) {
         child_name: o.childName,
         relationship: o.relationship,
         occasion: o.occasion,
-        photo_url: o.photoUrl,
-        avatar_url: o.avatarUrl,
-        ...Object.fromEntries(o.sceneUrls.map((u, i) => [`scene_${i + 1}`, u])),
+        photo: o.photoRef,
+        avatar: o.avatarRef,
+        ...Object.fromEntries(o.sceneRefs.map((u, i) => [`scene_${i + 1}`, u])),
       },
       allow_promotion_codes: true,
       success_url: `${base}/success?session_id={CHECKOUT_SESSION_ID}`,

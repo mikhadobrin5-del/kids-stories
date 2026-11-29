@@ -1,15 +1,16 @@
-import { IMAGE_MODEL, falClient, isFalUrl, scenePrompt } from "@/lib/ai";
+import { IMAGE_MODEL, falClient, scenePrompt } from "@/lib/ai";
+import { isRef, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
 // Step 2 of the preview: put the hero character into the story's 5 key scenes (in parallel).
 export async function POST(request: Request) {
-  const body = (await request.json().catch(() => null)) as { avatarUrl?: unknown; story?: unknown } | null;
+  const body = (await request.json().catch(() => null)) as { avatarRef?: unknown; story?: unknown } | null;
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
-  if (!isFalUrl(body?.avatarUrl)) return Response.json({ error: "Invalid character image." }, { status: 400 });
-  const avatarUrl = body.avatarUrl;
+  if (!isRef(body?.avatarRef)) return Response.json({ error: "Invalid character image." }, { status: 400 });
 
   try {
+    const avatarUrl = await toUrl(body.avatarRef);
     const fal = falClient();
     const jobs = await Promise.all(
       story.scenes.map(async (scene) => {

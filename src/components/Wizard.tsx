@@ -36,12 +36,14 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-async function waitFor(requestId: string, timeoutMs = 4 * 60_000, kind: "image" | "video" = "image"): Promise<string> {
+type Asset = { ref: string; url: string };
+
+async function waitFor(requestId: string, timeoutMs = 4 * 60_000, kind: "image" | "video" = "image"): Promise<Asset> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     await new Promise((r) => setTimeout(r, kind === "video" ? 5000 : 2500));
     const r = await fetch(`/api/job?id=${encodeURIComponent(requestId)}&kind=${kind}`).then((x) => x.json()).catch(() => null);
-    if (r?.status === "done") return r.url;
+    if (r?.status === "done") return { ref: r.ref, url: r.url };
     if (r?.status === "failed") throw new Error("This image could not be created.");
   }
   throw new Error("This is taking longer than expected.");
@@ -61,25 +63,26 @@ export default function Wizard({ story }: { story: Story }) {
   const [phase, setPhase] = useState<Phase>("form");
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
-  const [photoUrl, setPhotoUrl] = useState("");
-  const [avatarUrl, setAvatarUrl] = useState("");
-  const [scenes, setScenes] = useState<(string | null)[]>([]);
+  const [photoRef, setPhotoRef] = useState("");
+  const [avatar, setAvatar] = useState<Asset | null>(null);
+  // null = still painting, false = failed
+  const [scenes, setScenes] = useState<(Asset | null | false)[]>([]);
   const [tries, setTries] = useState(0);
   const [offer, setOffer] = useState<OfferKey>("pack3");
   const [paying, setPaying] = useState(false);
   const [clip, setClip] = useState<{ state: "idle" | "working" | "done" | "failed"; url?: string }>({ state: "idle" });
 
   async function makeClip() {
-    const imageUrl = scenes[0];
-    if (!imageUrl) return;
+    const first = scenes[0];
+    if (!first) return;
     setClip({ state: "working" });
     try {
       const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
-        imageUrl,
+        imageRef: first.ref,
         story: story.slug,
         scene: story.scenes[0].key,
       });
-      setClip({ state: "done", url: await waitFor(requestId, 8 * 60_000, "video") });
+      setClip({ state: "done", url: (await waitFor(requestId, 8 * 60_000, "video")).url });
     } catch {
       setClip({ state: "failed" });
     }
@@ -100,40 +103,40 @@ export default function Wizard({ story }: { story: Story }) {
     setStep(step + 1);
   }
 
-  async function generate(existingPhotoUrl?: string) {
+  async function generate() {
     setPhase("working");
     setError("");
     setScenes(story.scenes.map(() => null));
     setClip({ state: "idle" });
     setTries((t) => t + 1);
     try {
-      let url = existingPhotoUrl || photoUrl;
-      if (!url) {
+      let ref = photoRef;
+      if (!ref) {
         setStatus("Uploading the photo…");
         const form = new FormData();
         form.append("photo", await shrink(file!), "photo.jpg");
         const r = await fetch("/api/upload", { method: "POST", body: form });
         const data = await r.json().catch(() => ({}));
         if (!r.ok) throw new Error(data.error || "Upload failed.");
-        url = data.url as string;
-        setPhotoUrl(url);
+        ref = data.ref as string;
+        setPhotoRef(ref);
       }
 
       setStatus(`Creating ${childName}'s character…`);
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/avatar", { photoUrl: url });
-      const avatar = await waitFor(requestId);
-      setAvatarUrl(avatar);
+      const { requestId } = await postJson<{ requestId: string }>("/api/preview/avatar", { photoRef: ref });
+      const hero = await waitFor(requestId);
+      setAvatar(hero);
 
       setStatus(`Putting ${childName} into the story…`);
       const { jobs } = await postJson<{ jobs: { key: string; requestId: string }[] }>("/api/preview/scenes", {
-        avatarUrl: avatar,
+        avatarRef: hero.ref,
         story: story.slug,
       });
       setPhase("reveal");
       await Promise.all(
         jobs.map(async (job, i) => {
-          const sceneUrl = await waitFor(job.requestId).catch(() => "");
-          setScenes((prev) => prev.map((v, j) => (j === i ? sceneUrl : v)));
+          const asset = await waitFor(job.requestId).catch(() => false as const);
+          setScenes((prev) => prev.map((v, j) => (j === i ? asset : v)));
         }),
       );
     } catch (e) {
@@ -152,9 +155,9 @@ export default function Wizard({ story }: { story: Story }) {
         relationship,
         occasion,
         email,
-        photoUrl,
-        avatarUrl,
-        sceneUrls: scenes.filter(Boolean),
+        photoRef,
+        avatarRef: avatar?.ref,
+        sceneRefs: scenes.flatMap((x) => (x ? [x.ref] : [])),
       });
       window.location.href = url;
     } catch (e) {
@@ -195,17 +198,17 @@ export default function Wizard({ story }: { story: Story }) {
     return (
       <div className="mt-8">
         <h2 className="text-center text-2xl font-extrabold">Here&apos;s {childName} as the hero!</h2>
-        {avatarUrl && (
+        {avatar && (
           // eslint-disable-next-line @next/next/no-img-element
-          <img src={avatarUrl} alt={`${childName} as an animated character`} className="mx-auto mt-4 h-56 rounded-3xl object-cover shadow" />
+          <img src={avatar.url} alt={`${childName} as an animated character`} className="mx-auto mt-4 h-56 rounded-3xl object-cover shadow" />
         )}
         <div className="mt-6 space-y-6">
           {story.scenes.map((scene, i) => (
             <figure key={scene.key} className="overflow-hidden rounded-3xl bg-white shadow-sm">
               {scenes[i] ? (
                 // eslint-disable-next-line @next/next/no-img-element
-                <img src={scenes[i]!} alt="" className="aspect-[21/9] w-full object-cover" />
-              ) : scenes[i] === "" ? (
+                <img src={(scenes[i] as Asset).url} alt="" className="aspect-[21/9] w-full object-cover" />
+              ) : scenes[i] === false ? (
                 <div className="flex aspect-[21/9] items-center justify-center bg-black/5 text-muted">This scene will be in the movie</div>
               ) : (
                 <div className="flex aspect-[21/9] animate-pulse items-center justify-center bg-amber-50 text-muted">Painting scene {i + 1}…</div>
@@ -322,7 +325,7 @@ export default function Wizard({ story }: { story: Story }) {
               onChange={(e) => {
                 const f = e.target.files?.[0] ?? null;
                 setFile(f);
-                setPhotoUrl("");
+                setPhotoRef("");
                 setPreview(f ? URL.createObjectURL(f) : null);
               }}
             />

@@ -1,8 +1,10 @@
 import { IMAGE_MODEL, VIDEO_MODEL, falClient, firstImageUrl, firstVideoUrl } from "@/lib/ai";
+import { extFromUrl, storeResult, toUrl } from "@/lib/storage";
 
 const ID = /^[0-9a-f-]{16,64}$/i;
 
 // Polled by the browser: has this image (or video) job finished yet?
+// When it has, the result is copied into our bucket and returned as { ref, url }.
 export async function GET(request: Request) {
   const params = new URL(request.url).searchParams;
   const id = params.get("id") ?? "";
@@ -15,8 +17,10 @@ export async function GET(request: Request) {
     const status = await fal.queue.status(model, { requestId: id });
     if (status.status !== "COMPLETED") return Response.json({ status: "pending" });
     const result = await fal.queue.result(model, { requestId: id });
-    const url = video ? firstVideoUrl(result.data) : firstImageUrl(result.data);
-    return Response.json(url ? { status: "done", url } : { status: "failed" });
+    const falUrl = video ? firstVideoUrl(result.data) : firstImageUrl(result.data);
+    if (!falUrl) return Response.json({ status: "failed" });
+    const ref = await storeResult(falUrl, id, extFromUrl(falUrl, video ? "mp4" : "jpg"));
+    return Response.json({ status: "done", ref, url: await toUrl(ref) });
   } catch (e) {
     console.error("job check failed", id, e);
     return Response.json({ status: "failed" });

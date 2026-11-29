@@ -2,6 +2,7 @@ import type Stripe from "stripe";
 import { Resend } from "resend";
 import { BRAND } from "@/lib/offers";
 import { getStory } from "@/lib/stories";
+import { toUrl } from "@/lib/storage";
 import { stripe } from "@/lib/stripe";
 
 // Stripe calls this after payment. We notify the studio inbox (fulfillment) and the customer.
@@ -35,10 +36,17 @@ async function notify(s: Stripe.Checkout.Session) {
     `Story: ${story?.title ?? m.story}`,
     `Child: ${m.child_name} (${m.relationship}, occasion: ${m.occasion})`,
     `Customer: ${email}`,
-    `Photo: ${m.photo_url}`,
-    `Avatar: ${m.avatar_url}`,
-    ...[1, 2, 3, 4, 5].map((i) => m[`scene_${i}`] && `Scene ${i}: ${m[`scene_${i}`]}`).filter(Boolean),
   ];
+  // Signed links valid 7 days (the S3 maximum), so the studio can open the assets from the email.
+  const week = 7 * 24 * 3600;
+  const link = async (label: string, ref?: string) => (ref ? `${label}: ${await toUrl(ref, week).catch(() => ref)}` : "");
+  lines.push(
+    ...(await Promise.all([
+      link("Photo", m.photo),
+      link("Avatar", m.avatar),
+      ...[1, 2, 3, 4, 5].map((i) => link(`Scene ${i}`, m[`scene_${i}`])),
+    ])).filter(Boolean),
+  );
   console.log("NEW ORDER\n" + lines.join("\n"));
 
   if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return;
