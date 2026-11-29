@@ -1,36 +1,31 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# That's Me Movies — MVP
 
-## Getting Started
+Personalized animated movies where a child is the hero. One photo → free preview (character + 5 story frames + optional 5-second animated clip) → Stripe checkout → movie delivered by email within 48 h.
 
-First, run the development server:
+## Flow
+
+1. `/` — landing, 3 stories (`src/lib/stories.ts`).
+2. `/create/[story]` — 4-step form (name + relationship, occasion, photo + consent, email).
+3. Preview pipeline (all on fal.ai, models swappable via env):
+   - `POST /api/upload` — downscaled photo → fal storage (auto-expires in 30 days).
+   - `POST /api/preview/avatar` — photo → hero character (`FAL_IMAGE_MODEL`, default `fal-ai/nano-banana-2/edit`).
+   - `POST /api/preview/scenes` — character → 5 story frames at 21:9, in parallel.
+   - `POST /api/preview/clip` — first frame → 5 s clip (`FAL_VIDEO_MODEL`, default Kling 2.5 Turbo standard).
+   - `GET /api/job?id=…&kind=image|video` — polled by the browser.
+4. `POST /api/checkout` — Stripe Checkout; the whole order lives in session metadata (no DB in the MVP; Stripe dashboard = order list).
+5. `POST /api/stripe/webhook` — on `checkout.session.completed`, emails the studio inbox (all asset links) and the customer (Resend).
+
+## Run locally
 
 ```bash
+cp .env.example .env.local   # fill FAL_KEY at minimum
+npm install
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+## Known MVP gaps (next steps)
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
-
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
-
-## Learn More
-
-To learn more about Next.js, take a look at the following resources:
-
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
-
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
-
-## Deploy on Vercel
-
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
-
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+- Abuse protection on the preview endpoints (Cloudflare Turnstile + per-IP limit) — previews cost money.
+- Persist orders/previews in a DB and move files to Backblaze B2 with lifecycle deletion.
+- Full movie pipeline (story templates → shots → narration → FFmpeg) is manual for now.
+- Real privacy policy and terms reviewed by counsel.
