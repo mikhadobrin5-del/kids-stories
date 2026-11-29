@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { guard } from "@/lib/guard";
 import { isRef } from "@/lib/storage";
 import { BRAND, OFFERS } from "@/lib/offers";
 import { getStory } from "@/lib/stories";
@@ -13,7 +14,8 @@ const Order = z.object({
   relationship: z.string().max(40),
   occasion: z.string().max(40),
   email: z.email().max(200),
-  photoRef: ref,
+  photoRefs: z.array(ref).min(1).max(3),
+  look: z.enum(["real", "toon"]).default("real"),
   avatarRef: ref,
   sceneRefs: z.array(ref).max(5),
 });
@@ -21,6 +23,14 @@ const Order = z.object({
 // Creates a Stripe Checkout session. The whole order lives in the session metadata,
 // so the MVP needs no database: the Stripe dashboard is the order list.
 export async function POST(request: Request) {
+  const refused = guard(request, "checkout");
+  if (refused) return refused;
+  if (!process.env.STRIPE_SECRET_KEY) {
+    return Response.json(
+      { error: "Checkout is opening very soon. Your preview is saved on this device.", code: "payments_off" },
+      { status: 503 },
+    );
+  }
   const parsed = Order.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "Some order details are missing." }, { status: 400 });
   const o = parsed.data;
@@ -56,7 +66,8 @@ export async function POST(request: Request) {
         child_name: o.childName,
         relationship: o.relationship,
         occasion: o.occasion,
-        photo: o.photoRef,
+        look: o.look,
+        ...Object.fromEntries(o.photoRefs.map((u, i) => [i ? `photo_${i + 1}` : "photo", u])),
         avatar: o.avatarRef,
         ...Object.fromEntries(o.sceneRefs.map((u, i) => [`scene_${i + 1}`, u])),
       },

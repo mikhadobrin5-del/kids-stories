@@ -15,6 +15,10 @@ export type Story = {
   tagline: string;
   ages: string;
   cover: string; // emoji placeholder until real cover art exists
+  /** Tailwind gradient classes for the story's cover art. */
+  theme: string;
+  /** Small decorative emoji scattered on the cover. */
+  sparkles: string[];
   scenes: Scene[];
 };
 
@@ -25,6 +29,8 @@ export const STORIES: Story[] = [
     tagline: "A rocket, a lost little star, and a trip across the galaxy.",
     ages: "3–10",
     cover: "🚀",
+    theme: "from-indigo-600 via-violet-600 to-fuchsia-500",
+    sparkles: ["⭐", "🪐", "✨", "🌙"],
     scenes: [
       {
         key: "launch",
@@ -64,6 +70,8 @@ export const STORIES: Story[] = [
     tagline: "A dive to the bottom of the sea to save a coral city.",
     ages: "3–10",
     cover: "🐠",
+    theme: "from-sky-500 via-cyan-500 to-teal-400",
+    sparkles: ["🫧", "🐚", "🐙", "✨"],
     scenes: [
       {
         key: "beach",
@@ -103,6 +111,8 @@ export const STORIES: Story[] = [
     tagline: "A magic map, a hidden valley, and a dinosaur who needs a friend.",
     ages: "2–8",
     cover: "🦕",
+    theme: "from-lime-500 via-emerald-500 to-amber-400",
+    sparkles: ["🌿", "🦖", "🌋", "✨"],
     scenes: [
       {
         key: "map",

@@ -1,0 +1,625 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useState } from "react";
+
+// A free "movie trailer" made in the browser from the preview frames: title card, the 5 scenes with
+// slow Ken Burns camera moves and captions, an end card, and a little generated soundtrack.
+// No AI credits: it's drawn on a <canvas>, and can be recorded to a video file with MediaRecorder.
+
+export type TrailerFrame = { url: string; caption: string };
+
+type Props = {
+  brand: string;
+  storyTitle: string;
+  childName: string;
+  avatarUrl?: string;
+  frames: TrailerFrame[];
+  onClose: () => void;
+};
+
+const W = 1280;
+const H = 720;
+const INTRO = 3.4;
+const SCENE = 4.6;
+const FADE = 0.8;
+const OUTRO = 4.2;
+
+const clamp = (x: number) => (x < 0 ? 0 : x > 1 ? 1 : x);
+const ease = (x: number) => {
+  const c = clamp(x);
+  return c * c * (3 - 2 * c);
+};
+
+function loadImage(url: string): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.decoding = "async";
+    img.onload = () => resolve(img);
+    img.onerror = () => resolve(null);
+    img.src = url;
+  });
+}
+
+// Deterministic star field so replays and recordings look the same.
+const STARS = Array.from({ length: 90 }, (_, i) => {
+  const r = (n: number) => {
+    const x = Math.sin(i * 12.9898 + n * 78.233) * 43758.5453;
+    return x - Math.floor(x);
+  };
+  return { x: r(1) * W, y: r(2) * H, s: 0.6 + r(3) * 1.8, p: r(4) * Math.PI * 2 };
+});
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+/** Draw `img` covering the box, zoomed by `scale` and panned by `panX` in [-1, 1]. */
+function cover(
+  ctx: CanvasRenderingContext2D,
+  img: HTMLImageElement,
+  box: { x: number; y: number; w: number; h: number },
+  scale = 1,
+  panX = 0,
+) {
+  const ir = img.width / img.height;
+  const br = box.w / box.h;
+  let dw: number, dh: number;
+  if (ir > br) {
+    dh = box.h * scale;
+    dw = dh * ir;
+  } else {
+    dw = box.w * scale;
+    dh = dw / ir;
+  }
+  const slackX = dw - box.w;
+  const x = box.x - slackX / 2 + (panX * slackX) / 2;
+  const y = box.y - (dh - box.h) / 2;
+  ctx.drawImage(img, x, y, dw, dh);
+}
+
+function wrap(ctx: CanvasRenderingContext2D, text: string, maxWidth: number): string[] {
+  const lines: string[] = [];
+  let line = "";
+  for (const word of text.split(/\s+/)) {
+    const test = line ? `${line} ${word}` : word;
+    if (line && ctx.measureText(test).width > maxWidth) {
+      lines.push(line);
+      line = word;
+    } else line = test;
+  }
+  if (line) lines.push(line);
+  return lines;
+}
+
+function fitFont(ctx: CanvasRenderingContext2D, text: string, weight: number, size: number, family: string, maxWidth: number) {
+  let s = size;
+  do {
+    ctx.font = `${weight} ${s}px ${family}`;
+    s -= 4;
+  } while (ctx.measureText(text).width > maxWidth && s > 24);
+}
+
+function scheduleMusic(ctx: AudioContext, outputs: AudioNode[], duration: number): GainNode {
+  const master = ctx.createGain();
+  const t0 = ctx.currentTime + 0.05;
+  master.gain.setValueAtTime(0.0001, t0);
+  master.gain.exponentialRampToValueAtTime(0.55, t0 + 1.2);
+  master.gain.setValueAtTime(0.55, t0 + duration - 2.5);
+  master.gain.exponentialRampToValueAtTime(0.0001, t0 + duration);
+  outputs.forEach((o) => master.connect(o));
+
+  const tone = ctx.createBiquadFilter();
+  tone.type = "lowpass";
+  tone.frequency.value = 2600;
+  const delay = ctx.createDelay(1);
+  delay.delayTime.value = 0.375;
+  const feedback = ctx.createGain();
+  feedback.gain.value = 0.3;
+  const wet = ctx.createGain();
+  wet.gain.value = 0.3;
+  tone.connect(master);
+  tone.connect(delay);
+  delay.connect(feedback).connect(delay);
+  delay.connect(wet).connect(master);
+
+  const hz = (n: number) => 440 * Math.pow(2, (n - 69) / 12);
+  const note = (n: number, start: number, len: number, type: OscillatorType, vol: number) => {
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.value = hz(n);
+    g.gain.setValueAtTime(0.0001, start);
+    g.gain.exponentialRampToValueAtTime(vol, start + 0.03);
+    g.gain.exponentialRampToValueAtTime(0.0001, start + len);
+    o.connect(g).connect(tone);
+    o.start(start);
+    o.stop(start + len + 0.05);
+  };
+
+  // C – G – Am – F, a warm "once upon a time" loop with a music-box arpeggio.
+  const chords = [
+    [60, 64, 67],
+    [55, 59, 62],
+    [57, 60, 64],
+    [53, 57, 60],
+  ];
+  const bar = 2.4;
+  const pattern = [0, 1, 2, 1, 0, 2, 1, 2];
+  for (let b = 0; b * bar < duration; b++) {
+    const s = t0 + b * bar;
+    const c = chords[b % 4];
+    c.forEach((n) => note(n - 12, s, bar * 1.1, "triangle", 0.05));
+    note(c[0] - 24, s, bar, "sine", 0.12);
+    if (b > 0) pattern.forEach((p, i) => note(c[p] + 12, s + (i * bar) / 8, 0.6, "sine", 0.045));
+  }
+  return master;
+}
+
+function pickMime(): string | undefined {
+  if (typeof MediaRecorder === "undefined") return undefined;
+  return [
+    "video/mp4;codecs=avc1.42E01E,mp4a.40.2",
+    "video/mp4",
+    "video/webm;codecs=vp9,opus",
+    "video/webm;codecs=vp8,opus",
+    "video/webm",
+  ].find((m) => MediaRecorder.isTypeSupported(m));
+}
+
+type Rec = { state: "idle" | "recording" | "done" | "error"; file?: File; url?: string };
+
+export default function Trailer({ brand, storyTitle, childName, avatarUrl, frames, onClose }: Props) {
+  const canvasRef = useRef<HTMLCanvasElement>(null);
+  const assets = useRef<{ avatar: HTMLImageElement | null; frames: (HTMLImageElement | null)[]; family: string } | null>(null);
+  const clock = useRef({ offset: 0, start: 0, running: false });
+  const raf = useRef(0);
+  const audio = useRef<{ ctx: AudioContext; speaker: GainNode; recDest: MediaStreamAudioDestinationNode; music?: GainNode } | null>(null);
+  const recorder = useRef<MediaRecorder | null>(null);
+  const lastUi = useRef(0);
+
+  const [ready, setReady] = useState(false);
+  const [playing, setPlaying] = useState(false);
+  const [ended, setEnded] = useState(false);
+  const [progress, setProgress] = useState(0);
+  const [muted, setMuted] = useState(false);
+  const [rec, setRec] = useState<Rec>({ state: "idle" });
+  const [canRecord, setCanRecord] = useState(false);
+
+  const total = INTRO + frames.length * SCENE + OUTRO;
+  const host = typeof window === "undefined" ? "" : window.location.host;
+
+  const draw = useCallback(
+    (t: number) => {
+      const ctx = canvasRef.current?.getContext("2d");
+      const a = assets.current;
+      if (!ctx || !a) return;
+      const fam = a.family;
+      ctx.globalAlpha = 1;
+      ctx.fillStyle = "#0d0826";
+      ctx.fillRect(0, 0, W, H);
+
+      const backdrop = (alpha: number, time: number) => {
+        ctx.globalAlpha = alpha;
+        const g = ctx.createLinearGradient(0, 0, W, H);
+        g.addColorStop(0, "#1a1048");
+        g.addColorStop(1, "#5b21b6");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, W, H);
+        ctx.fillStyle = "#fff";
+        for (const s of STARS) {
+          ctx.globalAlpha = alpha * (0.35 + 0.65 * Math.abs(Math.sin(time * 1.3 + s.p)));
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.s, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      };
+
+      const portrait = (alpha: number, cx: number, cy: number, w: number, h: number, scale: number) => {
+        if (!a.avatar) return;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.translate(cx, cy);
+        ctx.scale(scale, scale);
+        ctx.shadowColor = "rgba(255, 90, 54, 0.65)";
+        ctx.shadowBlur = 60;
+        ctx.fillStyle = "#fff";
+        roundRect(ctx, -w / 2, -h / 2, w, h, 30);
+        ctx.fill();
+        ctx.shadowBlur = 0;
+        roundRect(ctx, -w / 2 + 8, -h / 2 + 8, w - 16, h - 16, 24);
+        ctx.clip();
+        cover(ctx, a.avatar, { x: -w / 2 + 8, y: -h / 2 + 8, w: w - 16, h: h - 16 });
+        ctx.restore();
+      };
+
+      const gradientText = (text: string, x: number, y: number) => {
+        const m = ctx.measureText(text);
+        const left = ctx.textAlign === "center" ? x - m.width / 2 : x;
+        const g = ctx.createLinearGradient(left, 0, left + m.width, 0);
+        g.addColorStop(0, "#ffb199");
+        g.addColorStop(0.5, "#ff5a36");
+        g.addColorStop(1, "#ff2e7e");
+        ctx.fillStyle = g;
+        ctx.fillText(text, x, y);
+      };
+
+      const intro = (alpha: number, u: number) => {
+        backdrop(alpha, u);
+        const hasAvatar = !!a.avatar;
+        const ap = ease(u / 0.9);
+        portrait(alpha * ap, 330, H / 2, 340, 450, 0.9 + 0.1 * ap);
+        const x = hasAvatar ? 560 : W / 2;
+        ctx.textAlign = hasAvatar ? "left" : "center";
+        ctx.textBaseline = "alphabetic";
+        ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
+        ctx.fillStyle = "rgba(255,255,255,0.75)";
+        ctx.font = `700 28px ${fam}`;
+        ctx.fillText(`${brand.toUpperCase()} PRESENTS`, x, 250);
+        const k = ease((u - 0.9) / 0.7);
+        ctx.globalAlpha = alpha * k;
+        fitFont(ctx, childName, 700, 120, fam, hasAvatar ? W - x - 60 : W - 160);
+        gradientText(childName, x, 380 + (1 - k) * 24);
+        ctx.globalAlpha = alpha * ease((u - 1.6) / 0.7);
+        ctx.fillStyle = "#fff";
+        fitFont(ctx, `in ${storyTitle}`, 600, 46, fam, hasAvatar ? W - x - 60 : W - 160);
+        ctx.fillText(`in ${storyTitle}`, x, 450);
+      };
+
+      const scene = (alpha: number, u: number, i: number) => {
+        const img = a.frames[i];
+        const p = clamp(u / (SCENE + FADE));
+        ctx.globalAlpha = alpha;
+        if (img) {
+          const zoomIn = i % 2 === 0;
+          cover(ctx, img, { x: 0, y: 0, w: W, h: H }, zoomIn ? 1.04 + 0.12 * p : 1.16 - 0.12 * p, (zoomIn ? -1 : 1) * (p * 2 - 1) * 0.85);
+        } else {
+          backdrop(alpha, u);
+        }
+        ctx.globalAlpha = alpha;
+        const g = ctx.createLinearGradient(0, H * 0.5, 0, H);
+        g.addColorStop(0, "rgba(13,8,38,0)");
+        g.addColorStop(1, "rgba(13,8,38,0.88)");
+        ctx.fillStyle = g;
+        ctx.fillRect(0, H * 0.5, W, H * 0.5);
+
+        ctx.globalAlpha = alpha * 0.8;
+        ctx.textAlign = "right";
+        ctx.fillStyle = "#fff";
+        ctx.font = `700 22px ${fam}`;
+        ctx.shadowColor = "rgba(0,0,0,0.5)";
+        ctx.shadowBlur = 8;
+        ctx.fillText(`🎬 ${brand}`, W - 36, 50);
+
+        const caption = frames[i]?.caption ?? "";
+        ctx.globalAlpha = alpha * ease((u - 0.5) / 0.6);
+        ctx.textAlign = "center";
+        ctx.font = `700 46px ${fam}`;
+        const lines = wrap(ctx, caption, W - 160).slice(0, 3);
+        lines.forEach((line, j) => ctx.fillText(line, W / 2, H - 52 - (lines.length - 1 - j) * 58));
+        ctx.shadowBlur = 0;
+      };
+
+      const outro = (alpha: number, u: number) => {
+        backdrop(alpha, u + 10);
+        const k = ease(u / 0.8);
+        if (a.avatar) {
+          ctx.save();
+          ctx.globalAlpha = alpha * k;
+          ctx.beginPath();
+          ctx.arc(W / 2, 200, 112, 0, Math.PI * 2);
+          ctx.fillStyle = "#ff5a36";
+          ctx.shadowColor = "rgba(255,46,126,0.7)";
+          ctx.shadowBlur = 50;
+          ctx.fill();
+          ctx.shadowBlur = 0;
+          ctx.beginPath();
+          ctx.arc(W / 2, 200, 104, 0, Math.PI * 2);
+          ctx.clip();
+          cover(ctx, a.avatar, { x: W / 2 - 104, y: 96, w: 208, h: 208 }, 1.05);
+          ctx.restore();
+        }
+        ctx.textAlign = "center";
+        ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
+        ctx.fillStyle = "rgba(255,255,255,0.75)";
+        ctx.font = `700 26px ${fam}`;
+        ctx.fillText("TO BE CONTINUED…", W / 2, 380);
+        ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
+        fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
+        gradientText(`${childName}'s full movie`, W / 2, 470);
+        ctx.fillStyle = "#fff";
+        ctx.font = `600 32px ${fam}`;
+        ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
+        ctx.globalAlpha = alpha * ease((u - 1.6) / 0.6) * 0.7;
+        ctx.font = `600 24px ${fam}`;
+        ctx.fillText(host ? `Make one for your little hero at ${host}` : brand, W / 2, 650);
+      };
+
+      // Segments overlap by FADE seconds; the later one fades in on top.
+      const segs: { start: number; dur: number; paint: (alpha: number, u: number) => void }[] = [
+        { start: 0, dur: INTRO + FADE, paint: intro },
+        ...frames.map((_, i) => ({
+          start: INTRO + i * SCENE,
+          dur: SCENE + FADE,
+          paint: (al: number, u: number) => scene(al, u, i),
+        })),
+        { start: INTRO + frames.length * SCENE, dur: OUTRO + 1, paint: outro },
+      ];
+      let first = true;
+      for (const s of segs) {
+        if (t < s.start || t >= s.start + s.dur) continue;
+        const u = t - s.start;
+        s.paint(first ? 1 : ease(u / FADE), u);
+        first = false;
+      }
+      ctx.globalAlpha = 1;
+    },
+    [brand, childName, frames, host, storyTitle],
+  );
+
+  // Load the pictures and the brand font, then show the title card as the poster.
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const family =
+        getComputedStyle(document.documentElement).getPropertyValue("--font-fredoka").trim() || "system-ui, sans-serif";
+      const [avatar, ...imgs] = await Promise.all([
+        avatarUrl ? loadImage(avatarUrl) : Promise.resolve(null),
+        ...frames.map((f) => loadImage(f.url)),
+      ]);
+      await document.fonts?.load(`700 40px ${family}`).catch(() => undefined);
+      if (cancelled) return;
+      assets.current = { avatar, frames: imgs, family };
+      const c = canvasRef.current;
+      setCanRecord(!!pickMime() && !!c && typeof c.captureStream === "function");
+      draw(INTRO - 0.6);
+      setReady(true);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [avatarUrl, draw, frames]);
+
+  const stopLoop = useCallback(() => {
+    cancelAnimationFrame(raf.current);
+    clock.current.running = false;
+  }, []);
+
+  const ensureAudio = useCallback(() => {
+    if (audio.current) return audio.current;
+    const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AC) return null;
+    const ctx = new AC();
+    const speaker = ctx.createGain();
+    speaker.connect(ctx.destination);
+    const recDest = ctx.createMediaStreamDestination();
+    audio.current = { ctx, speaker, recDest };
+    return audio.current;
+  }, []);
+
+  const startLoop = useCallback(() => {
+    cancelAnimationFrame(raf.current);
+    const tick = () => {
+      const c = clock.current;
+      const t = c.offset + (performance.now() - c.start) / 1000;
+      draw(Math.min(t, total - 0.001));
+      if (performance.now() - lastUi.current > 120) {
+        lastUi.current = performance.now();
+        setProgress(Math.min(1, t / total));
+      }
+      if (t >= total) {
+        stopLoop();
+        c.offset = total;
+        setPlaying(false);
+        setEnded(true);
+        setProgress(1);
+        if (recorder.current?.state === "recording") recorder.current.stop();
+        return;
+      }
+      raf.current = requestAnimationFrame(tick);
+    };
+    raf.current = requestAnimationFrame(tick);
+  }, [draw, stopLoop, total]);
+
+  const play = useCallback(
+    (fromStart = false) => {
+      if (!assets.current) return;
+      const au = ensureAudio();
+      const c = clock.current;
+      if (fromStart || c.offset >= total) {
+        c.offset = 0;
+        if (au) {
+          au.music?.disconnect();
+          au.music = scheduleMusic(au.ctx, [au.speaker, au.recDest], total);
+        }
+      } else if (au && !au.music) {
+        au.music = scheduleMusic(au.ctx, [au.speaker, au.recDest], total - c.offset);
+      }
+      au?.ctx.resume().catch(() => undefined);
+      c.start = performance.now();
+      c.running = true;
+      setPlaying(true);
+      setEnded(false);
+      startLoop();
+    },
+    [ensureAudio, startLoop, total],
+  );
+
+  const pause = useCallback(() => {
+    const c = clock.current;
+    if (!c.running || recorder.current?.state === "recording") return;
+    c.offset += (performance.now() - c.start) / 1000;
+    stopLoop();
+    audio.current?.ctx.suspend().catch(() => undefined);
+    setPlaying(false);
+  }, [stopLoop]);
+
+  const toggleMute = () => {
+    const next = !muted;
+    setMuted(next);
+    const au = ensureAudio();
+    if (au) au.speaker.gain.value = next ? 0 : 1;
+  };
+
+  const record = () => {
+    const c = canvasRef.current;
+    const mime = pickMime();
+    const au = ensureAudio();
+    if (!c || !mime) return;
+    try {
+      const stream = c.captureStream(30);
+      au?.recDest.stream.getAudioTracks().forEach((t) => stream.addTrack(t));
+      const mr = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 6_000_000 });
+      const chunks: Blob[] = [];
+      mr.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      mr.onstop = () => {
+        stream.getVideoTracks().forEach((t) => t.stop());
+        const type = (mr.mimeType || mime).split(";")[0];
+        const blob = new Blob(chunks, { type });
+        const safe = childName.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "hero";
+        const file = new File([blob], `${safe}-trailer.${type.includes("mp4") ? "mp4" : "webm"}`, { type });
+        setRec({ state: blob.size > 0 ? "done" : "error", file, url: URL.createObjectURL(blob) });
+      };
+      recorder.current = mr;
+      mr.start(500);
+      setRec({ state: "recording" });
+      play(true);
+    } catch (e) {
+      console.error("record failed", e);
+      setRec({ state: "error" });
+    }
+  };
+
+  const share = async () => {
+    if (!rec.file) return;
+    try {
+      await navigator.share({ files: [rec.file], title: `${childName} in ${storyTitle}` });
+    } catch {
+      /* cancelled */
+    }
+  };
+
+  // Keyboard, scroll lock and cleanup.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    const prev = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    window.addEventListener("keydown", onKey);
+    return () => {
+      document.body.style.overflow = prev;
+      window.removeEventListener("keydown", onKey);
+      cancelAnimationFrame(raf.current);
+      if (recorder.current?.state === "recording") recorder.current.stop();
+      audio.current?.ctx.close().catch(() => undefined);
+    };
+  }, [onClose]);
+
+  useEffect(() => () => void (rec.url && URL.revokeObjectURL(rec.url)), [rec.url]);
+
+  const recording = rec.state === "recording";
+  const canShare =
+    rec.file && typeof navigator !== "undefined" && typeof navigator.canShare === "function" && navigator.canShare({ files: [rec.file] });
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${childName}'s trailer`}
+      className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0d0826]/95 px-3 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur"
+    >
+      <button
+        onClick={onClose}
+        aria-label="Close trailer"
+        className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 grid h-11 w-11 place-items-center rounded-full bg-white/10 text-2xl text-white hover:bg-white/20"
+      >
+        ×
+      </button>
+      <div className="w-full max-w-4xl" style={{ width: "min(100%, calc((100dvh - 11rem) * 16 / 9))" }}>
+        <p className="mb-3 text-center font-display text-lg font-bold text-white">
+          🎬 {childName} in {storyTitle}
+        </p>
+        <div className="relative overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/10">
+          <canvas
+            ref={canvasRef}
+            width={W}
+            height={H}
+            className="block aspect-video w-full"
+            onClick={() => (playing ? pause() : play())}
+          />
+          {!ready && (
+            <div className="absolute inset-0 grid place-items-center text-white/80">
+              <span className="h-10 w-10 animate-spin rounded-full border-4 border-white/20 border-t-white" />
+            </div>
+          )}
+          {ready && !playing && !ended && (
+            <button
+              onClick={() => play(ended)}
+              aria-label={ended ? "Watch again" : "Play trailer"}
+              className="absolute inset-0 grid place-items-center bg-black/25 transition hover:bg-black/15"
+            >
+              <span className="grid h-20 w-20 place-items-center rounded-full bg-white/95 pl-1 text-3xl text-[#ff2e7e] shadow-2xl">
+                {ended ? "↻" : "▶"}
+              </span>
+            </button>
+          )}
+          {recording && (
+            <span className="absolute top-3 left-3 flex items-center gap-2 rounded-full bg-black/60 px-3 py-1 text-sm font-bold text-white">
+              <span className="h-2.5 w-2.5 animate-pulse rounded-full bg-red-500" /> Saving video…
+            </span>
+          )}
+        </div>
+        <div className="mt-3 h-1.5 overflow-hidden rounded-full bg-white/15">
+          <div className="h-full rounded-full bg-gradient-to-r from-accent to-accent-2" style={{ width: `${progress * 100}%` }} />
+        </div>
+
+        <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+          <button
+            onClick={() => (playing ? pause() : play(ended))}
+            disabled={!ready || recording}
+            className="btn min-w-28 bg-white text-foreground"
+          >
+            {playing ? "❚❚ Pause" : ended ? "↻ Replay" : "▶ Play"}
+          </button>
+          <button onClick={toggleMute} className="btn bg-white/10 text-white" aria-label={muted ? "Unmute" : "Mute"}>
+            {muted ? "🔇" : "🔊"}
+          </button>
+          {canRecord && rec.state !== "done" && (
+            <button onClick={record} disabled={!ready || recording} className="btn btn-primary">
+              {recording ? `Saving… ${Math.round(progress * 100)}%` : "⬇ Save as video"}
+            </button>
+          )}
+          {rec.state === "done" && rec.file && rec.url && (
+            <>
+              {canShare && (
+                <button onClick={share} className="btn btn-primary">
+                  📤 Share video
+                </button>
+              )}
+              <a href={rec.url} download={rec.file.name} className="btn bg-white text-foreground">
+                ⬇ Download
+              </a>
+            </>
+          )}
+        </div>
+        {rec.state === "error" && (
+          <p className="mt-3 text-center text-sm text-white/70">This browser couldn&apos;t save the video. Try Chrome or Safari.</p>
+        )}
+        <p className="mt-3 hidden text-center text-xs font-bold text-white/70 portrait:block sm:portrait:hidden">
+          ↻ Turn your phone sideways for a bigger picture
+        </p>
+        <p className="mt-3 text-center text-xs text-white/50">
+          {recording
+            ? "Keep this screen open while the trailer plays: it records in real time."
+            : "A free trailer made from the preview. The full movie is fully animated, narrated and scored."}
+        </p>
+      </div>
+    </div>
+  );
+}

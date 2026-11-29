@@ -1,77 +1,259 @@
 import Link from "next/link";
-import { OFFERS, formatUsd } from "@/lib/offers";
+import { OFFERS, formatUsd, perMovie } from "@/lib/offers";
 import { STORIES } from "@/lib/stories";
+
+const STEPS = [
+  { icon: "🗺️", title: "Pick an adventure", text: "Space, the deep blue sea, or a valley of friendly dinosaurs." },
+  { icon: "📸", title: "Add one photo", text: "A clear, front-facing photo is all it takes. No account needed." },
+  { icon: "✨", title: "Meet the hero", text: "In about two minutes, see your child's character, 5 movie scenes and a trailer." },
+  { icon: "🍿", title: "Get the full movie", text: "Love it? The narrated movie with music arrives by email within 48 hours." },
+];
+
+const FAQ = [
+  [
+    "How long does the free preview take?",
+    "About two minutes. You'll see your child's character, five scenes from the story and a short trailer you can save and share.",
+  ],
+  [
+    "What kind of photo works best?",
+    "One recent, front-facing photo in good light, with nothing covering the face (no sunglasses or hats) and only your child in the picture.",
+  ],
+  [
+    "What do I get when I order?",
+    "A personalized animated movie starring your child, with narration and music, delivered by email within 48 hours as a private link and a download. Watch it on a phone, tablet or TV and keep it forever.",
+  ],
+  [
+    "What if we don't love it?",
+    "Tell us within 14 days of delivery. We'll make it right, or refund you in full. No awkward questions.",
+  ],
+  [
+    "How does the 3-movie pack work?",
+    "Order once and you have three movies. After checkout, simply reply to the confirmation email with the two other stories you'd like (for the same child or a sibling).",
+  ],
+  [
+    "Is my child's photo safe?",
+    "Yes. It's used only to make your child's preview and movie. We never sell or share it, never publish it, and never use it to train AI. The photo is deleted automatically within 31 days, or sooner if you ask.",
+  ],
+] as const;
 
 export default function Home() {
   return (
-    <div className="mx-auto max-w-5xl px-4">
-      <section className="py-12 text-center sm:py-20">
-        <p className="mb-3 text-sm font-bold uppercase tracking-widest text-accent">One photo · free preview</p>
-        <h1 className="mx-auto max-w-3xl text-4xl font-extrabold leading-tight sm:text-6xl">
-          Your child, the hero of their own animated movie
-        </h1>
-        <p className="mx-auto mt-5 max-w-xl text-lg text-muted">
-          Pick an adventure, add one photo, and see your child in the story before you pay. The gift they&apos;ll
-          shout &ldquo;That&apos;s me!&rdquo; at.
-        </p>
-        <Link
-          href="#stories"
-          className="mt-8 inline-block rounded-full bg-accent px-8 py-4 text-lg font-bold text-white shadow-lg shadow-accent/30"
-        >
-          Choose their adventure
-        </Link>
-        <p className="mt-4 text-sm text-muted">
-          From {formatUsd(OFFERS.single.priceCents)} · {OFFERS.pack3.label} for {formatUsd(OFFERS.pack3.priceCents)} ·
-          Love it or your money back
-        </p>
+    <>
+      {/* HERO */}
+      <section className="relative overflow-hidden">
+        <div
+          aria-hidden
+          className="pointer-events-none absolute inset-0 bg-[radial-gradient(60%_50%_at_15%_10%,#ffe1d3_0%,transparent_70%),radial-gradient(50%_45%_at_90%_20%,#ffd6ea_0%,transparent_70%),radial-gradient(60%_60%_at_60%_100%,#e9e2ff_0%,transparent_70%)]"
+        />
+        <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-4 pt-10 pb-14 sm:pt-16 lg:grid-cols-[1.1fr_1fr] lg:pb-24">
+          <div className="text-center lg:text-left">
+            <p className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-xs font-extrabold tracking-wider text-accent uppercase shadow-sm">
+              <span className="animate-twinkle">✨</span> One photo · Free preview
+            </p>
+            <h1 className="mt-4 font-display text-[2.6rem] leading-[1.05] font-bold tracking-tight sm:text-6xl">
+              Your child, the <span className="text-gradient">hero</span> of their own animated movie
+            </h1>
+            <p className="mx-auto mt-5 max-w-xl text-lg text-muted lg:mx-0">
+              Pick an adventure, add one photo, and watch your child step into the story before you pay. The gift
+              they&apos;ll shout <strong className="text-foreground">&ldquo;That&apos;s me!&rdquo;</strong> at.
+            </p>
+            <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row sm:justify-center lg:justify-start">
+              <Link href="#stories" className="btn btn-primary w-full px-8 text-lg sm:w-auto">
+                Create a free preview →
+              </Link>
+              <Link href="#how" className="btn btn-ghost w-full sm:w-auto">
+                How it works
+              </Link>
+            </div>
+            <ul className="mt-7 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-bold text-muted lg:justify-start">
+              <li>⏱️ Preview in ~2 min</li>
+              <li>💳 Pay only if you love it</li>
+              <li>🔒 Photo auto-deleted</li>
+            </ul>
+          </div>
+
+          {/* Poster stack */}
+          <div className="relative mx-auto h-[330px] w-full max-w-[420px] sm:h-[400px]" aria-hidden>
+            {STORIES.map((s, i) => {
+              const pos = [
+                "left-0 top-6 -rotate-6 [--r:-6deg]",
+                "right-0 top-0 rotate-6 [--r:6deg]",
+                "left-1/2 top-16 -translate-x-1/2 z-10",
+              ][i];
+              return (
+                <div
+                  key={s.slug}
+                  className={`absolute ${pos} w-[56%] animate-float overflow-hidden rounded-[1.75rem] bg-gradient-to-br ${s.theme} p-3 shadow-2xl shadow-black/20 ring-4 ring-white`}
+                  style={{ animationDelay: `${i * 0.8}s` }}
+                >
+                  <div className="relative grid aspect-[3/4] place-items-center rounded-2xl bg-white/10">
+                    <span className="text-7xl drop-shadow-lg sm:text-8xl">{s.cover}</span>
+                    {s.sparkles.slice(0, 3).map((e, j) => (
+                      <span
+                        key={j}
+                        className="absolute animate-twinkle text-xl"
+                        style={{ left: `${[12, 74, 20][j]}%`, top: `${[10, 18, 76][j]}%`, animationDelay: `${j * 0.6}s` }}
+                      >
+                        {e}
+                      </span>
+                    ))}
+                  </div>
+                  <p className="mt-2 truncate text-center font-display text-sm font-bold text-white">{s.title}</p>
+                </div>
+              );
+            })}
+            <div className="absolute -bottom-7 left-1/2 z-20 -translate-x-1/2 animate-pop rounded-full bg-white px-4 py-2 text-sm font-extrabold whitespace-nowrap shadow-lg">
+              ⭐ Starring: <span className="text-gradient">your child</span>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section id="stories" className="scroll-mt-8 py-8">
-        <h2 className="mb-6 text-center text-3xl font-extrabold">Which world will they star in?</h2>
-        <div className="grid gap-5 sm:grid-cols-3">
+      {/* STORIES */}
+      <section id="stories" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-12">
+        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">Which world will they star in?</h2>
+        <p className="mt-2 text-center text-muted">Tap a story to start the free preview.</p>
+        <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
           {STORIES.map((s) => (
             <Link
               key={s.slug}
               href={`/create/${s.slug}`}
-              className="group rounded-3xl border border-black/5 bg-white p-6 shadow-sm transition hover:-translate-y-1 hover:shadow-md"
+              className="card group overflow-hidden transition duration-300 hover:-translate-y-1 hover:shadow-xl active:scale-[0.99]"
             >
-              <div className="mb-4 flex aspect-video items-center justify-center rounded-2xl bg-gradient-to-br from-amber-100 to-rose-100 text-6xl">
-                {s.cover}
+              <div className={`relative grid aspect-[16/10] place-items-center bg-gradient-to-br ${s.theme}`}>
+                <span className="text-7xl drop-shadow-xl transition duration-300 group-hover:scale-110">{s.cover}</span>
+                {s.sparkles.map((e, j) => (
+                  <span
+                    key={j}
+                    className="absolute animate-twinkle text-lg"
+                    style={{ left: `${[8, 82, 14, 76][j]}%`, top: `${[14, 12, 72, 70][j]}%`, animationDelay: `${j * 0.5}s` }}
+                  >
+                    {e}
+                  </span>
+                ))}
+                <span className="absolute top-3 left-3 rounded-full bg-white/90 px-2.5 py-1 text-xs font-extrabold">
+                  Ages {s.ages}
+                </span>
               </div>
-              <h3 className="text-xl font-extrabold">{s.title}</h3>
-              <p className="mt-1 text-muted">{s.tagline}</p>
-              <p className="mt-2 text-sm text-muted">Ages {s.ages}</p>
-              <span className="mt-4 inline-block font-bold text-accent group-hover:underline">Create their preview →</span>
+              <div className="p-5">
+                <h3 className="font-display text-xl font-bold">{s.title}</h3>
+                <p className="mt-1 text-muted">{s.tagline}</p>
+                <span className="btn btn-primary mt-4 w-full">Create their free preview →</span>
+              </div>
             </Link>
           ))}
         </div>
       </section>
 
-      <section className="py-16">
-        <h2 className="mb-8 text-center text-3xl font-extrabold">From one photo to their own movie</h2>
-        <ol className="grid gap-5 sm:grid-cols-3">
-          {[
-            ["Pick an adventure", "Space, the ocean, or a valley of friendly dinosaurs."],
-            ["Add one photo", "A clear, front-facing photo of your child is all it takes."],
-            ["See them in the story", "Get a free preview in about two minutes. Pay only if you love it."],
-          ].map(([t, d], i) => (
-            <li key={t} className="rounded-3xl bg-white p-6 shadow-sm">
-              <span className="text-3xl font-extrabold text-accent">{i + 1}</span>
-              <h3 className="mt-2 text-lg font-extrabold">{t}</h3>
-              <p className="mt-1 text-muted">{d}</p>
+      {/* HOW IT WORKS */}
+      <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-14">
+        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">From one photo to their own movie</h2>
+        <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          {STEPS.map((s, i) => (
+            <li key={s.title} className="card relative p-6">
+              <span className="absolute top-4 right-5 font-display text-4xl font-bold text-black/5">{i + 1}</span>
+              <span className="grid h-12 w-12 place-items-center rounded-2xl bg-orange-50 text-2xl">{s.icon}</span>
+              <h3 className="mt-3 font-display text-lg font-bold">{s.title}</h3>
+              <p className="mt-1 text-muted">{s.text}</p>
             </li>
           ))}
         </ol>
       </section>
 
-      <section className="mb-16 rounded-3xl bg-white p-8 shadow-sm">
-        <h2 className="text-2xl font-extrabold">Your child&apos;s photo stays private</h2>
-        <ul className="mt-4 space-y-2 text-muted">
-          <li>🔒 Used only to make your child&apos;s movie. Never shared, never sold, never used to train AI.</li>
-          <li>🗑️ The original photo is deleted automatically within 30 days. Want it gone sooner? Just email us.</li>
-          <li>👪 Only a parent, grandparent or guardian with permission may upload a child&apos;s photo.</li>
-        </ul>
+      {/* PRICING */}
+      <section id="pricing" className="mx-auto max-w-4xl scroll-mt-20 px-4 py-14">
+        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">Simple pricing</h2>
+        <p className="mt-2 text-center text-muted">The preview is always free. Pay only when you want the full movie.</p>
+        <div className="mt-8 grid gap-5 sm:grid-cols-2">
+          <div className="card p-7">
+            <p className="font-display text-xl font-bold">One movie</p>
+            <p className="mt-2 font-display text-5xl font-bold">{formatUsd(OFFERS.single.priceCents)}</p>
+            <ul className="mt-5 space-y-2 text-muted">
+              <li>✅ Your child as the hero</li>
+              <li>✅ Narration and music</li>
+              <li>✅ HD download + private link</li>
+              <li>✅ Delivered within 48 hours</li>
+            </ul>
+          </div>
+          <div className="card relative p-7 ring-2 ring-accent">
+            <span className="absolute -top-3 right-6 rounded-full bg-gradient-to-r from-accent to-accent-2 px-3 py-1 text-xs font-extrabold text-white">
+              BEST VALUE
+            </span>
+            <p className="font-display text-xl font-bold">3-movie pack</p>
+            <p className="mt-2 font-display text-5xl font-bold">
+              {formatUsd(OFFERS.pack3.priceCents)}{" "}
+              <span className="text-base font-extrabold text-accent">{perMovie("pack3")} per movie</span>
+            </p>
+            <ul className="mt-5 space-y-2 text-muted">
+              <li>✅ Everything in one movie</li>
+              <li>✅ Any 3 stories, any of your kids</li>
+              <li>✅ Perfect for birthdays and holidays</li>
+              <li>✅ Love it or your money back</li>
+            </ul>
+          </div>
+        </div>
+        <div className="mt-8 text-center">
+          <Link href="#stories" className="btn btn-primary px-8 text-lg">
+            Start with a free preview
+          </Link>
+        </div>
       </section>
-    </div>
+
+      {/* PRIVACY */}
+      <section className="mx-auto max-w-6xl px-4 py-10">
+        <div className="card grid gap-6 bg-gradient-to-br from-white to-violet-50 p-7 sm:grid-cols-[auto_1fr] sm:p-10">
+          <span className="text-5xl">🛡️</span>
+          <div>
+            <h2 className="font-display text-2xl font-bold sm:text-3xl">Your child&apos;s photo stays private</h2>
+            <ul className="mt-4 grid gap-3 text-muted sm:grid-cols-3">
+              <li>🔒 Used only to make your child&apos;s movie. Never shared, never sold, never used to train AI.</li>
+              <li>🗑️ Deleted automatically within 31 days. Want it gone sooner? Just email us.</li>
+              <li>👪 Only a parent, grandparent or guardian, or someone with their permission, may upload.</li>
+            </ul>
+            <Link href="/privacy" className="mt-4 inline-block font-bold text-accent underline">
+              Read our privacy policy
+            </Link>
+          </div>
+        </div>
+      </section>
+
+      {/* FAQ */}
+      <section id="faq" className="mx-auto max-w-3xl scroll-mt-20 px-4 py-14">
+        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">Questions parents ask</h2>
+        <div className="mt-8 space-y-3">
+          {FAQ.map(([q, a]) => (
+            <details key={q} className="card group p-5 [&_summary::-webkit-details-marker]:hidden">
+              <summary className="flex cursor-pointer list-none items-center justify-between gap-4 font-extrabold">
+                {q}
+                <span className="grid h-8 w-8 shrink-0 place-items-center rounded-full bg-orange-50 text-accent transition group-open:rotate-45">
+                  +
+                </span>
+              </summary>
+              <p className="mt-3 text-muted">{a}</p>
+            </details>
+          ))}
+        </div>
+      </section>
+
+      {/* FINAL CTA */}
+      <section className="mx-auto max-w-6xl px-4 pb-16">
+        <div className="relative overflow-hidden rounded-[2rem] bg-gradient-to-br from-indigo-600 via-violet-600 to-fuchsia-500 px-6 py-12 text-center text-white sm:py-16">
+          <span aria-hidden className="absolute top-6 left-8 animate-twinkle text-2xl">⭐</span>
+          <span aria-hidden className="absolute right-10 bottom-8 animate-twinkle text-2xl [animation-delay:1s]">✨</span>
+          <h2 className="font-display text-3xl font-bold sm:text-5xl">Ready to see them in the story?</h2>
+          <p className="mx-auto mt-3 max-w-md text-white/80">It takes one photo and about two minutes. The preview is free.</p>
+          <Link href="#stories" className="btn mt-7 bg-white px-8 text-lg text-foreground shadow-xl">
+            Create a free preview →
+          </Link>
+        </div>
+      </section>
+
+      {/* Sticky mobile CTA */}
+      <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/90 px-4 pt-3 backdrop-blur-md sm:hidden">
+        <Link href="#stories" className="btn btn-primary w-full text-lg">
+          Create a free preview ✨
+        </Link>
+      </div>
+    </>
   );
 }

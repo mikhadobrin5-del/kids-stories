@@ -1,10 +1,12 @@
 @import "tailwindcss";
 
 :root {
-  --background: #fffaf4;
-  --foreground: #241b3a;
-  --accent: #ec5b3c;
+  --background: #fff8f1;
+  --foreground: #1f1640;
+  --accent: #ff5a36;
+  --accent-2: #ff2e7e;
   --muted: #6b6478;
+  --card: #ffffff;
   color-scheme: light;
 }
 
@@ -12,11 +14,169 @@
   --color-background: var(--background);
   --color-foreground: var(--foreground);
   --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
   --color-muted: var(--muted);
+  --color-card: var(--card);
   --font-sans: var(--font-nunito);
+  --font-display: var(--font-fredoka);
+
+  --animate-float: float 6s ease-in-out infinite;
+  --animate-twinkle: twinkle 2.4s ease-in-out infinite;
+  --animate-pop: pop 0.55s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+  --animate-rise: rise 0.6s ease-out both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-spin-slow: spin 6s linear infinite;
+
+  @keyframes float {
+    0%,
+    100% {
+      transform: translateY(0) rotate(var(--r, 0deg));
+    }
+    50% {
+      transform: translateY(-10px) rotate(var(--r, 0deg));
+    }
+  }
+  @keyframes twinkle {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: scale(0.85);
+    }
+    50% {
+      opacity: 1;
+      transform: scale(1.1);
+    }
+  }
+  @keyframes pop {
+    from {
+      opacity: 0;
+      transform: scale(0.85) translateY(8px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes rise {
+    from {
+      opacity: 0;
+      transform: translateY(14px);
+    }
+    to {
+      opacity: 1;
+      transform: none;
+    }
+  }
+  @keyframes shimmer {
+    from {
+      background-position: -200% 0;
+    }
+    to {
+      background-position: 200% 0;
+    }
+  }
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  scroll-behavior: smooth;
 }
 
 body {
   background: var(--background);
   color: var(--foreground);
+  -webkit-tap-highlight-color: transparent;
+}
+
+@layer components {
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    min-height: 48px;
+    border-radius: 9999px;
+    padding: 0.75rem 1.5rem;
+    font-weight: 800;
+    transition:
+      transform 0.15s ease,
+      box-shadow 0.2s ease,
+      opacity 0.2s ease;
+    user-select: none;
+  }
+  .btn:active:not(:disabled) {
+    transform: scale(0.97);
+  }
+  .btn:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+  }
+  .btn-primary {
+    color: #fff;
+    background: linear-gradient(135deg, var(--accent), var(--accent-2));
+    box-shadow: 0 10px 24px -8px color-mix(in oklab, var(--accent-2) 60%, transparent);
+  }
+  .btn-primary:hover:not(:disabled) {
+    box-shadow: 0 14px 30px -8px color-mix(in oklab, var(--accent-2) 70%, transparent);
+  }
+  .btn-ghost {
+    background: #fff;
+    border: 1.5px solid color-mix(in oklab, var(--foreground) 12%, transparent);
+  }
+  .card {
+    background: var(--card);
+    border-radius: 1.75rem;
+    box-shadow:
+      0 1px 2px rgb(31 22 64 / 0.04),
+      0 12px 32px -12px rgb(31 22 64 / 0.12);
+  }
+  .text-gradient {
+    background: linear-gradient(135deg, var(--accent), var(--accent-2) 60%, #8b5cf6);
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+  }
+  .skeleton {
+    background: linear-gradient(90deg, #fdeee4 0%, #fff7f0 40%, #fdeee4 80%);
+    background-size: 200% 100%;
+    animation: var(--animate-shimmer);
+  }
+  .pb-safe {
+    padding-bottom: max(0.75rem, env(safe-area-inset-bottom));
+  }
+  .legal h2 {
+    margin-top: 2.25rem;
+    font-family: var(--font-fredoka);
+    font-size: 1.35rem;
+    font-weight: 700;
+  }
+  .legal h3 {
+    margin-top: 1.25rem;
+    font-weight: 800;
+  }
+  .legal p,
+  .legal ul {
+    margin-top: 0.75rem;
+    line-height: 1.7;
+  }
+  .legal ul {
+    list-style: disc;
+    padding-left: 1.5rem;
+  }
+  .legal li + li {
+    margin-top: 0.35rem;
+  }
+  .legal a {
+    text-decoration: underline;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    animation-iteration-count: 1 !important;
+    scroll-behavior: auto !important;
+  }
 }

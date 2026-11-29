@@ -1,3 +1,5 @@
+import type { Metadata } from "next";
+import Link from "next/link";
 import { notFound } from "next/navigation";
 import Wizard from "@/components/Wizard";
 import { STORIES, getStory } from "@/lib/stories";
@@ -6,16 +8,40 @@ export function generateStaticParams() {
   return STORIES.map((s) => ({ story: s.slug }));
 }
 
+export async function generateMetadata(props: PageProps<"/create/[story]">): Promise<Metadata> {
+  const story = getStory((await props.params).story);
+  return story ? { title: `${story.title}: free personalized preview`, description: story.tagline } : {};
+}
+
 export default async function CreatePage(props: PageProps<"/create/[story]">) {
   const { story: slug } = await props.params;
   const story = getStory(slug);
   if (!story) notFound();
   return (
-    <div className="mx-auto max-w-3xl px-4 py-6">
-      <p className="text-center text-sm font-bold uppercase tracking-widest text-accent">Free personalized preview</p>
-      <h1 className="mt-2 text-center text-3xl font-extrabold sm:text-4xl">
-        {story.cover} {story.title}
-      </h1>
+    <div className="mx-auto max-w-3xl px-4 pt-4 pb-10">
+      <Link href="/#stories" className="inline-flex min-h-11 items-center text-sm font-bold text-muted hover:text-foreground">
+        ← All stories
+      </Link>
+      <div className={`relative mt-1 overflow-hidden rounded-[1.75rem] bg-gradient-to-br ${story.theme} px-5 py-6 text-white shadow-lg`}>
+        {story.sparkles.map((e, j) => (
+          <span
+            key={j}
+            aria-hidden
+            className="absolute hidden animate-twinkle text-lg sm:block"
+            style={{ right: `${[4, 16, 28, 9][j]}%`, top: `${[14, 60, 22, 78][j]}%`, animationDelay: `${j * 0.5}s` }}
+          >
+            {e}
+          </span>
+        ))}
+        <div className="relative flex items-center gap-4">
+          <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-white/20 text-4xl backdrop-blur">{story.cover}</span>
+          <div>
+            <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">Free personalized preview</p>
+            <h1 className="font-display text-2xl leading-tight font-bold sm:text-3xl">{story.title}</h1>
+            <p className="text-sm text-white/85">{story.tagline}</p>
+          </div>
+        </div>
+      </div>
       <Wizard story={story} />
     </div>
   );

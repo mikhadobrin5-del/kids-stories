@@ -33,6 +33,7 @@ async function notify(s: Stripe.Checkout.Session) {
     `Order: ${s.id}`,
     `Paid: ${(s.amount_total ?? 0) / 100} ${s.currency?.toUpperCase()}`,
     `Offer: ${m.offer}`,
+    `Look: ${m.look ?? "real"}`,
     `Story: ${story?.title ?? m.story}`,
     `Child: ${m.child_name} (${m.relationship}, occasion: ${m.occasion})`,
     `Customer: ${email}`,
@@ -43,6 +44,8 @@ async function notify(s: Stripe.Checkout.Session) {
   lines.push(
     ...(await Promise.all([
       link("Photo", m.photo),
+      link("Photo 2", m.photo_2),
+      link("Photo 3", m.photo_3),
       link("Avatar", m.avatar),
       ...[1, 2, 3, 4, 5].map((i) => link(`Scene ${i}`, m[`scene_${i}`])),
     ])).filter(Boolean),

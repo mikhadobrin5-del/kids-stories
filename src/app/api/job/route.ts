@@ -1,7 +1,8 @@
 import { IMAGE_MODEL, VIDEO_MODEL, falClient, firstImageUrl, firstVideoUrl } from "@/lib/ai";
-import { extFromUrl, storeResult, toUrl } from "@/lib/storage";
+import { extFromUrl, storeResult } from "@/lib/storage";
 
 const ID = /^[0-9a-f-]{16,64}$/i;
+export const maxDuration = 60; // copying a finished video into the bucket can take a few seconds
 
 // Polled by the browser: has this image (or video) job finished yet?
 // When it has, the result is copied into our bucket and returned as { ref, url }.
@@ -20,7 +21,8 @@ export async function GET(request: Request) {
     const falUrl = video ? firstVideoUrl(result.data) : firstImageUrl(result.data);
     if (!falUrl) return Response.json({ status: "failed" });
     const ref = await storeResult(falUrl, id, extFromUrl(falUrl, video ? "mp4" : "jpg"));
-    return Response.json({ status: "done", ref, url: await toUrl(ref) });
+    const url = `/api/media?ref=${encodeURIComponent(ref)}`; // stable, same-origin (videos redirect to a signed URL)
+    return Response.json({ status: "done", ref, url });
   } catch (e) {
     console.error("job check failed", id, e);
     return Response.json({ status: "failed" });

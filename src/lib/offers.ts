@@ -11,3 +11,9 @@ export function formatUsd(cents: number): string {
 }
 
 export const BRAND = process.env.NEXT_PUBLIC_BRAND_NAME || "That's Me Movies";
+export const COMPANY = process.env.NEXT_PUBLIC_COMPANY_NAME || "Timand Inc.";
+export const SUPPORT_EMAIL = process.env.NEXT_PUBLIC_SUPPORT_EMAIL || "hello@example.com";
+/** "$23 per movie" style helper for packs. */
+export function perMovie(key: OfferKey): string {
+  return formatUsd(Math.round(OFFERS[key].priceCents / OFFERS[key].movies));
+}

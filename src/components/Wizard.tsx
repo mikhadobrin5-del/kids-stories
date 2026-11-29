@@ -1,32 +1,128 @@
 "use client";
 
-import { useState } from "react";
-import { OFFERS, type OfferKey, formatUsd } from "@/lib/offers";
+import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import Trailer, { type TrailerFrame } from "@/components/Trailer";
+import { BRAND, OFFERS, type OfferKey, formatUsd, perMovie } from "@/lib/offers";
 import { type Story, personalize } from "@/lib/stories";
 
-const RELATIONSHIPS = ["Parent", "Grandparent", "Aunt or Uncle", "Sibling", "Family friend", "Other"];
-const OCCASIONS = ["🎂 Birthday", "🎄 Christmas", "🌟 A big achievement", "💛 Just because", "✨ Something else"];
-const MAX_TRIES = 2; // first generation + one "try again"
+const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
+const OCCASIONS = [
+  ["🎂", "Birthday"],
+  ["🎄", "Christmas"],
+  ["🌟", "A big milestone"],
+  ["🎁", "A gift"],
+  ["💛", "Just because"],
+  ["✨", "Something else"],
+] as const;
+const LOOKS = [
+  { key: "real", icon: "📸", title: "Real-life", text: "Looks just like them, like a live-action film" },
+  { key: "toon", icon: "🧸", title: "Animated", text: "3D cartoon-movie style" },
+] as const;
+const STEP_TITLES = ["The hero", "The occasion", "Photos", "Your email"];
+const MAX_PHOTOS = 3;
+const MAX_TRIES = 3; // generations per draft (first + 2 more); the server also rate-limits
+const DRAFT_TTL = 7 * 24 * 3600 * 1000;
 
-type Phase = "form" | "working" | "reveal" | "error";
+type Asset = { ref: string; url: string };
+type SceneState = Asset | null | false; // null = still painting, false = failed
+type Look = (typeof LOOKS)[number]["key"];
+type Clip = { state: "idle" | "working" | "done" | "failed"; url?: string; job?: string; error?: string };
+type Photo = { id: string; file: File; url: string };
 
-async function shrink(file: File): Promise<Blob> {
-  // Downscale in the browser: faster upload, and keeps us under serverless body limits.
-  let bitmap: ImageBitmap;
+// Everything needed to pick up where the parent left off (refresh, back from checkout, came back later).
+type Draft = {
+  v: 2;
+  step: number;
+  name: string;
+  relationship: string;
+  occasion: string;
+  email: string;
+  consent: boolean;
+  look: Look;
+  phase: "form" | "working" | "reveal" | "error";
+  stage: "upload" | "avatar" | "scenes";
+  stageAt: number;
+  photoRefs: string[];
+  avatarJob: string;
+  avatar: Asset | null;
+  sceneJobs: string[];
+  scenes: SceneState[];
+  tries: number;
+  offer: OfferKey;
+  clip: Clip;
+  error: string;
+  savedAt: number;
+};
+
+const blank = (): Draft => ({
+  v: 2,
+  step: 1,
+  name: "",
+  relationship: "",
+  occasion: "",
+  email: "",
+  consent: false,
+  look: "real",
+  phase: "form",
+  stage: "upload",
+  stageAt: 0,
+  photoRefs: [],
+  avatarJob: "",
+  avatar: null,
+  sceneJobs: [],
+  scenes: [],
+  tries: 0,
+  offer: "pack3",
+  clip: { state: "idle" },
+  error: "",
+  savedAt: 0,
+});
+
+class JobFailed extends Error {}
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const nowMs = () => Date.now();
+
+async function decode(file: File): Promise<CanvasImageSource & { width: number; height: number }> {
   try {
-    bitmap = await createImageBitmap(file);
+    return await createImageBitmap(file);
   } catch {
-    throw new Error("This photo format can't be opened here. Please choose a JPG or PNG photo.");
+    // Some browsers can't decode via createImageBitmap; fall back to an <img>.
+    const url = URL.createObjectURL(file);
+    try {
+      const img = new Image();
+      img.src = url;
+      await img.decode();
+      return img;
+    } catch {
+      throw new Error("This photo format can't be opened here. Please choose a JPG or PNG photo.");
+    } finally {
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
   }
-  const k = Math.min(1, 1536 / Math.max(bitmap.width, bitmap.height));
+}
+
+// Downscale in the browser: faster upload on mobile data, and keeps us under serverless body limits.
+async function shrink(file: File): Promise<Blob> {
+  const img = await decode(file);
+  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
   const canvas = document.createElement("canvas");
-  canvas.width = Math.round(bitmap.width * k);
-  canvas.height = Math.round(bitmap.height * k);
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
+  canvas.width = Math.round(img.width * k);
+  canvas.height = Math.round(img.height * k);
+  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
+  if ("close" in img && typeof img.close === "function") img.close();
   return new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not prepare this photo."))), "image/jpeg", 0.9),
   );
+}
+
+async function uploadPhoto(file: File): Promise<string> {
+  const form = new FormData();
+  form.append("photo", await shrink(file), "photo.jpg");
+  const r = await fetch("/api/upload", { method: "POST", body: form });
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || "Upload failed. Please check your connection and try again.");
+  return data.ref as string;
 }
 
 async function postJson<T>(url: string, body: unknown): Promise<T> {
@@ -36,256 +132,622 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-type Asset = { ref: string; url: string };
-
-async function waitFor(requestId: string, timeoutMs = 4 * 60_000, kind: "image" | "video" = "image"): Promise<Asset> {
+async function waitFor(requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
-    await new Promise((r) => setTimeout(r, kind === "video" ? 5000 : 2500));
-    const r = await fetch(`/api/job?id=${encodeURIComponent(requestId)}&kind=${kind}`).then((x) => x.json()).catch(() => null);
+    await sleep(kind === "video" ? 5000 : 2500);
+    if (!alive()) throw new Error("cancelled");
+    const r = await fetch(`/api/job?id=${encodeURIComponent(requestId)}&kind=${kind}`)
+      .then((x) => x.json())
+      .catch(() => null); // network blip: just poll again
     if (r?.status === "done") return { ref: r.ref, url: r.url };
-    if (r?.status === "failed") throw new Error("This image could not be created.");
+    if (r?.status === "failed") throw new JobFailed("This picture couldn't be created.");
   }
-  throw new Error("This is taking longer than expected.");
+  throw new Error("This is taking longer than usual. Tap “Try again” to keep waiting.");
 }
 
 export default function Wizard({ story }: { story: Story }) {
-  const [step, setStep] = useState(1);
-  const [name, setName] = useState("");
-  const [relationship, setRelationship] = useState("");
-  const [occasion, setOccasion] = useState("");
-  const [file, setFile] = useState<File | null>(null);
-  const [preview, setPreview] = useState<string | null>(null);
-  const [consent, setConsent] = useState(false);
-  const [email, setEmail] = useState("");
+  const storageKey = `tmm:draft:${story.slug}`;
+  const dRef = useRef<Draft>(blank());
+  const [d, setD] = useState<Draft>(blank);
+  const [loaded, setLoaded] = useState(false);
+  const photosRef = useRef<Photo[]>([]);
+  const [photos, setPhotos] = useState<Photo[]>([]);
   const [formError, setFormError] = useState("");
-
-  const [phase, setPhase] = useState<Phase>("form");
-  const [status, setStatus] = useState("");
-  const [error, setError] = useState("");
-  const [photoRef, setPhotoRef] = useState("");
-  const [avatar, setAvatar] = useState<Asset | null>(null);
-  // null = still painting, false = failed
-  const [scenes, setScenes] = useState<(Asset | null | false)[]>([]);
-  const [tries, setTries] = useState(0);
-  const [offer, setOffer] = useState<OfferKey>("pack3");
+  const [notice, setNotice] = useState("");
   const [paying, setPaying] = useState(false);
-  const [clip, setClip] = useState<{ state: "idle" | "working" | "done" | "failed"; url?: string }>({ state: "idle" });
+  const [payError, setPayError] = useState("");
+  const [showTrailer, setShowTrailer] = useState(false);
+  const [now, setNow] = useState(0);
+  const run = useRef(0);
 
-  async function makeClip() {
-    const first = scenes[0];
-    if (!first) return;
-    setClip({ state: "working" });
+  const update = useCallback(
+    (patch: Partial<Draft> | ((cur: Draft) => Partial<Draft>)) => {
+      const cur = dRef.current;
+      const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
+      dRef.current = next;
+      setD(next);
+      try {
+        localStorage.setItem(storageKey, JSON.stringify({ ...next, savedAt: Date.now() }));
+      } catch {
+        /* private mode: the flow still works, it just won't survive a reload */
+      }
+    },
+    [storageKey],
+  );
+
+  const setPhotoList = (list: Photo[]) => {
+    photosRef.current = list;
+    setPhotos(list);
+  };
+
+  const pipeline = useCallback(async () => {
+    const id = ++run.current;
+    const alive = () => run.current === id;
     try {
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
-        imageRef: first.ref,
-        story: story.slug,
-        scene: story.scenes[0].key,
-      });
-      setClip({ state: "done", url: (await waitFor(requestId, 8 * 60_000, "video")).url });
-    } catch {
-      setClip({ state: "failed" });
-    }
-  }
-
-  const childName = name.trim() || "your child";
-
-  function next() {
-    setFormError("");
-    if (step === 1 && (!name.trim() || !relationship)) return setFormError("Please add their first name and your relationship.");
-    if (step === 2 && !occasion) return setFormError("Please choose an occasion.");
-    if (step === 3 && !file) return setFormError(`Please add a photo of ${childName}.`);
-    if (step === 3 && !consent) return setFormError("Please confirm you have permission to use this photo.");
-    if (step === 4) {
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return setFormError("Please enter a valid email address.");
-      return void generate();
-    }
-    setStep(step + 1);
-  }
-
-  async function generate() {
-    setPhase("working");
-    setError("");
-    setScenes(story.scenes.map(() => null));
-    setClip({ state: "idle" });
-    setTries((t) => t + 1);
-    try {
-      let ref = photoRef;
-      if (!ref) {
-        setStatus("Uploading the photo…");
-        const form = new FormData();
-        form.append("photo", await shrink(file!), "photo.jpg");
-        const r = await fetch("/api/upload", { method: "POST", body: form });
-        const data = await r.json().catch(() => ({}));
-        if (!r.ok) throw new Error(data.error || "Upload failed.");
-        ref = data.ref as string;
-        setPhotoRef(ref);
+      // 1. Upload the photos (once; refs are reused for retries).
+      if (!dRef.current.photoRefs.length) {
+        const list = photosRef.current;
+        if (!list.length) {
+          update({ phase: "form", step: 3 });
+          setFormError("Please add the photos again (they aren't kept when the page reloads).");
+          return;
+        }
+        update({ phase: "working", stage: "upload", stageAt: nowMs() });
+        const refs = await Promise.all(list.map((p) => uploadPhoto(p.file)));
+        if (!alive()) return;
+        update({ photoRefs: refs });
       }
 
-      setStatus(`Creating ${childName}'s character…`);
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/avatar", { photoRef: ref });
-      const hero = await waitFor(requestId);
-      setAvatar(hero);
+      // 2. The hero portrait.
+      if (!dRef.current.avatar) {
+        update({ phase: "working", stage: "avatar", stageAt: nowMs() });
+        let job = dRef.current.avatarJob;
+        if (!job) {
+          const c = dRef.current;
+          job = (await postJson<{ requestId: string }>("/api/preview/avatar", { photoRefs: c.photoRefs, look: c.look })).requestId;
+          if (!alive()) return;
+          update({ avatarJob: job });
+        }
+        try {
+          const hero = await waitFor(job, "image", 4 * 60_000, alive);
+          if (!alive()) return;
+          update({ avatar: hero });
+        } catch (e) {
+          if (e instanceof JobFailed) update({ avatarJob: "" }); // resubmit on retry
+          throw e;
+        }
+      }
 
-      setStatus(`Putting ${childName} into the story…`);
-      const { jobs } = await postJson<{ jobs: { key: string; requestId: string }[] }>("/api/preview/scenes", {
-        avatarRef: hero.ref,
-        story: story.slug,
-      });
-      setPhase("reveal");
+      // 3. The five story scenes, painted in parallel.
+      let jobs = dRef.current.sceneJobs;
+      if (!jobs.length) {
+        const c = dRef.current;
+        update({ phase: "working", stage: "scenes", stageAt: nowMs() });
+        const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
+          avatarRef: c.avatar!.ref,
+          photoRefs: c.photoRefs,
+          story: story.slug,
+          look: c.look,
+        });
+        if (!alive()) return;
+        jobs = r.jobs.map((j) => j.requestId);
+        update({ sceneJobs: jobs, scenes: jobs.map(() => null) });
+      }
+      update({ phase: "reveal" });
       await Promise.all(
         jobs.map(async (job, i) => {
-          const asset = await waitFor(job.requestId).catch(() => false as const);
-          setScenes((prev) => prev.map((v, j) => (j === i ? asset : v)));
+          if (dRef.current.scenes[i]) return;
+          const asset = await waitFor(job, "image", 4 * 60_000, alive).catch(() => false as const);
+          if (!alive()) return;
+          update((c) => ({ scenes: c.scenes.map((v, j) => (j === i ? asset : v)) }));
         }),
       );
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Something went wrong.");
-      setPhase("error");
+      if (!alive() || (e instanceof Error && e.message === "cancelled")) return;
+      update({ phase: "error", error: e instanceof Error ? e.message : "Something went wrong." });
+    }
+  }, [story.slug, update]);
+
+  const resumeClip = useCallback(
+    async (job: string) => {
+      try {
+        const v = await waitFor(job, "video", 8 * 60_000, () => run.current >= 0);
+        update({ clip: { state: "done", url: v.url, job } });
+      } catch {
+        if (run.current >= 0) update({ clip: { state: "failed" } });
+      }
+    },
+    [update],
+  );
+
+  // Restore a saved draft (and resume any pictures still being painted).
+  useEffect(() => {
+    let saved: Draft | null = null;
+    try {
+      const x = JSON.parse(localStorage.getItem(storageKey) ?? "null");
+      if (x?.v === 2 && Date.now() - x.savedAt < DRAFT_TTL) saved = { ...blank(), ...x };
+    } catch {
+      /* ignore */
+    }
+    if (saved) {
+      dRef.current = saved;
+      // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time restore from localStorage after hydration
+      setD(saved);
+      if (saved.phase === "working" || (saved.phase === "reveal" && saved.scenes.some((s) => s === null))) void pipeline();
+      if (saved.clip.state === "working" && saved.clip.job) void resumeClip(saved.clip.job);
+      if (new URLSearchParams(window.location.search).has("cancelled") && saved.phase === "reveal") {
+        setNotice("No worries, your preview is saved here. Order whenever you're ready.");
+      }
+    }
+    setLoaded(true);
+    return () => {
+      run.current = -1; // stop polling when leaving the page
+    };
+  }, [pipeline, resumeClip, storageKey]);
+
+  // Keep the screen awake while the studio is working (mobile), and tick the progress bar.
+  useEffect(() => {
+    if (d.phase !== "working") return;
+    const nav = navigator as Navigator & { wakeLock?: { request(t: "screen"): Promise<{ release(): Promise<void> }> } };
+    let lock: { release(): Promise<void> } | null = null;
+    nav.wakeLock
+      ?.request("screen")
+      .then((l) => (lock = l))
+      .catch(() => undefined);
+    const t = setInterval(() => setNow(Date.now()), 1000);
+    return () => {
+      clearInterval(t);
+      lock?.release().catch(() => undefined);
+    };
+  }, [d.phase]);
+
+  useEffect(() => () => photosRef.current.forEach((p) => URL.revokeObjectURL(p.url)), []);
+
+  const childName = d.name.trim() || "your child";
+  const scrollTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
+
+  function next(e?: React.FormEvent) {
+    e?.preventDefault();
+    setFormError("");
+    const s = d.step;
+    if (s === 1 && !d.name.trim()) return setFormError("Please add the child's first name.");
+    if (s === 1 && !d.relationship) return setFormError(`Please choose who you are to ${childName}.`);
+    if (s === 2 && !d.occasion) return setFormError("Please choose an occasion.");
+    if (s === 3 && !photos.length && !d.photoRefs.length) return setFormError(`Please add at least one photo of ${childName}.`);
+    if (s === 3 && !d.consent) return setFormError("Please confirm you have permission to use these photos.");
+    if (s === 4) {
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) return setFormError("Please enter a valid email address.");
+      update((c) => ({
+        phase: "working",
+        stage: c.photoRefs.length ? "avatar" : "upload",
+        stageAt: Date.now(),
+        error: "",
+        tries: c.tries + 1,
+        avatar: null,
+        avatarJob: "",
+        sceneJobs: [],
+        scenes: [],
+        clip: { state: "idle" },
+      }));
+      scrollTop();
+      void pipeline();
+      return;
+    }
+    update({ step: s + 1 });
+    scrollTop();
+  }
+
+  function pickPhotos(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []).filter((f) => f.type.startsWith("image/") || f.name.match(/\.(jpe?g|png|webp)$/i));
+    e.target.value = "";
+    const room = MAX_PHOTOS - photosRef.current.length;
+    setFormError(files.length > room ? `You can add up to ${MAX_PHOTOS} photos.` : "");
+    const added = files.slice(0, room).map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
+    if (!added.length) return;
+    setPhotoList([...photosRef.current, ...added]);
+    update({ photoRefs: [] }); // a new set of photos gets uploaded fresh
+  }
+
+  function removePhoto(id: string) {
+    const p = photosRef.current.find((x) => x.id === id);
+    if (p) URL.revokeObjectURL(p.url);
+    setPhotoList(photosRef.current.filter((x) => x.id !== id));
+    update({ photoRefs: [] });
+  }
+
+  function retry() {
+    update({ phase: "working", error: "", stageAt: Date.now() });
+    scrollTop();
+    void pipeline();
+  }
+
+  function regenerate() {
+    update((c) => ({
+      tries: c.tries + 1,
+      avatar: null,
+      avatarJob: "",
+      sceneJobs: [],
+      scenes: [],
+      clip: { state: "idle" },
+      phase: "working",
+      stage: "avatar",
+      stageAt: Date.now(),
+    }));
+    scrollTop();
+    void pipeline();
+  }
+
+  function startOver() {
+    run.current++;
+    update({ phase: "form", step: 3, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], clip: { state: "idle" }, error: "" });
+    setPhotoList([]);
+    scrollTop();
+  }
+
+  async function makeClip() {
+    const i = dRef.current.scenes.findIndex(Boolean);
+    if (i < 0) return;
+    update({ clip: { state: "working" } });
+    try {
+      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
+        imageRef: (dRef.current.scenes[i] as Asset).ref,
+        story: story.slug,
+        scene: story.scenes[i].key,
+        look: dRef.current.look,
+      });
+      update({ clip: { state: "working", job: requestId } });
+      await resumeClip(requestId);
+    } catch (e) {
+      update({ clip: { state: "failed", error: e instanceof Error ? e.message : undefined } });
     }
   }
 
   async function checkout() {
     setPaying(true);
+    setPayError("");
+    const c = dRef.current;
     try {
       const { url } = await postJson<{ url: string }>("/api/checkout", {
         story: story.slug,
-        offer,
-        childName: name.trim(),
-        relationship,
-        occasion,
-        email,
-        photoRef,
-        avatarRef: avatar?.ref,
-        sceneRefs: scenes.flatMap((x) => (x ? [x.ref] : [])),
+        offer: c.offer,
+        childName: c.name.trim(),
+        relationship: c.relationship,
+        occasion: c.occasion,
+        email: c.email.trim(),
+        photoRefs: c.photoRefs,
+        look: c.look,
+        avatarRef: c.avatar?.ref,
+        sceneRefs: c.scenes.flatMap((x) => (x ? [x.ref] : [])),
       });
       window.location.href = url;
     } catch (e) {
-      setError(e instanceof Error ? e.message : "Checkout failed.");
+      setPayError(e instanceof Error ? e.message : "Checkout failed. Please try again.");
       setPaying(false);
     }
   }
 
-  const input = "w-full rounded-2xl border border-black/10 bg-white px-4 py-3 text-lg outline-none focus:border-accent";
+  const frames: TrailerFrame[] = useMemo(
+    () =>
+      story.scenes.flatMap((sc, i) => {
+        const s = d.scenes[i];
+        return s ? [{ url: s.url, caption: personalize(sc.caption, d.name.trim() || "your child") }] : [];
+      }),
+    [d.scenes, d.name, story.scenes],
+  );
+
   const chip = (active: boolean) =>
-    `rounded-full border px-4 py-2 font-semibold transition ${active ? "border-accent bg-accent text-white" : "border-black/10 bg-white"}`;
+    `min-h-11 rounded-full border-2 px-4 py-2 font-bold transition ${
+      active ? "border-accent bg-accent text-white shadow-md shadow-accent/25" : "border-black/10 bg-white hover:border-accent/40"
+    }`;
+  const tile = (active: boolean) =>
+    `flex flex-col items-start gap-1 rounded-2xl border-2 p-4 text-left transition ${
+      active ? "border-accent bg-orange-50 shadow-md shadow-accent/15" : "border-black/10 bg-white hover:border-accent/40"
+    }`;
+  const input =
+    "mt-1.5 w-full rounded-2xl border-2 border-black/10 bg-white px-4 py-3.5 text-lg outline-none transition placeholder:text-black/30 focus:border-accent";
 
-  if (phase === "working") {
-    return (
-      <div className="mt-10 rounded-3xl bg-white p-10 text-center shadow-sm">
-        <div className="mx-auto h-12 w-12 animate-spin rounded-full border-4 border-accent/20 border-t-accent" />
-        <p className="mt-6 text-xl font-bold">{status}</p>
-        <p className="mt-2 text-muted">This usually takes 1–2 minutes. Please keep this page open.</p>
-      </div>
-    );
-  }
+  if (!loaded) return <div className="card skeleton mt-6 h-[28rem]" />;
 
-  if (phase === "error") {
+  /* ---------------- Working ---------------- */
+  if (d.phase === "working") {
+    const secs = now && d.stageAt ? Math.max(0, (now - d.stageAt) / 1000) : 0;
+    const progress =
+      d.stage === "upload" ? 6 + Math.min(8, secs * 2) : d.stage === "avatar" ? 15 + 70 * (1 - Math.exp(-secs / 25)) : 88 + Math.min(10, secs);
+    const tips = [
+      `Every scene is painted just for ${childName}.`,
+      `In the full movie, the narrator says ${childName}'s name.`,
+      "Tip: the trailer at the end can be saved and shared.",
+      "Almost like magic, but with more paint. 🎨",
+    ];
+    const stages = [
+      { key: "upload", label: "Uploading photos" },
+      { key: "avatar", label: `Creating ${childName}'s character` },
+      { key: "scenes", label: "Painting the movie scenes" },
+    ];
+    const at = stages.findIndex((s) => s.key === d.stage);
+    const thumb = photos[0]?.url;
     return (
-      <div className="mt-10 rounded-3xl bg-white p-10 text-center shadow-sm">
-        <p className="text-xl font-bold">Oops, the studio hit a snag.</p>
-        <p className="mt-2 text-muted">{error}</p>
-        <button onClick={() => generate()} className="mt-6 rounded-full bg-accent px-6 py-3 font-bold text-white">
-          Try again
-        </button>
-      </div>
-    );
-  }
-
-  if (phase === "reveal") {
-    const done = scenes.filter((s) => s !== null).length;
-    const allDone = done === scenes.length;
-    return (
-      <div className="mt-8">
-        <h2 className="text-center text-2xl font-extrabold">Here&apos;s {childName} as the hero!</h2>
-        {avatar && (
-          // eslint-disable-next-line @next/next/no-img-element
-          <img src={avatar.url} alt={`${childName} as an animated character`} className="mx-auto mt-4 h-56 rounded-3xl object-cover shadow" />
-        )}
-        <div className="mt-6 space-y-6">
-          {story.scenes.map((scene, i) => (
-            <figure key={scene.key} className="overflow-hidden rounded-3xl bg-white shadow-sm">
-              {scenes[i] ? (
-                // eslint-disable-next-line @next/next/no-img-element
-                <img src={(scenes[i] as Asset).url} alt="" className="aspect-[21/9] w-full object-cover" />
-              ) : scenes[i] === false ? (
-                <div className="flex aspect-[21/9] items-center justify-center bg-black/5 text-muted">This scene will be in the movie</div>
-              ) : (
-                <div className="flex aspect-[21/9] animate-pulse items-center justify-center bg-amber-50 text-muted">Painting scene {i + 1}…</div>
-              )}
-              <figcaption className="p-4 text-lg">{personalize(scene.caption, childName)}</figcaption>
-              {i === 0 && scenes[0] && (
-                <div className="px-4 pb-4">
-                  {clip.state === "idle" && (
-                    <button onClick={makeClip} className="rounded-full border-2 border-accent px-5 py-2 font-bold text-accent">
-                      ▶ Watch {childName} come alive (5-second clip)
-                    </button>
-                  )}
-                  {clip.state === "working" && (
-                    <p className="animate-pulse text-muted">Animating {childName}… this takes 1–3 minutes.</p>
-                  )}
-                  {clip.state === "done" && clip.url && (
-                    <video src={clip.url} controls autoPlay muted loop playsInline className="w-full rounded-2xl" />
-                  )}
-                  {clip.state === "failed" && <p className="text-muted">The clip couldn&apos;t be made this time.</p>}
-                </div>
-              )}
-            </figure>
-          ))}
+      <div className="card mt-6 overflow-hidden p-7 text-center sm:p-10" aria-live="polite">
+        <div className="relative mx-auto h-36 w-36">
+          <div className="absolute inset-0 animate-spin-slow rounded-full bg-[conic-gradient(var(--accent),var(--accent-2),#8b5cf6,var(--accent))]" />
+          <div className="absolute inset-[6px] grid place-items-center overflow-hidden rounded-full bg-white text-6xl">
+            {thumb ? (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img src={thumb} alt="" className="h-full w-full object-cover" />
+            ) : (
+              story.cover
+            )}
+          </div>
+          <span className="absolute -top-1 -right-1 animate-twinkle text-3xl">✨</span>
         </div>
+        <h2 className="mt-6 font-display text-2xl font-bold sm:text-3xl">{stages[at]?.label}…</h2>
+        <p className="mt-2 min-h-12 text-muted">{tips[Math.floor(secs / 5) % tips.length]}</p>
+        <div className="mx-auto mt-4 h-2.5 max-w-sm overflow-hidden rounded-full bg-orange-100">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-accent to-accent-2 transition-[width] duration-1000"
+            style={{ width: `${progress}%` }}
+          />
+        </div>
+        <ol className="mx-auto mt-6 max-w-xs space-y-2 text-left">
+          {stages.map((s, i) => (
+            <li key={s.key} className={`flex items-center gap-3 font-bold ${i > at ? "text-black/30" : ""}`}>
+              <span className="grid h-6 w-6 place-items-center">
+                {i < at ? "✅" : i === at ? <span className="h-5 w-5 animate-spin rounded-full border-[3px] border-accent/25 border-t-accent" /> : "○"}
+              </span>
+              {s.label}
+            </li>
+          ))}
+        </ol>
+        <p className="mt-6 text-sm text-muted">Usually 1–2 minutes. You can leave this page and come back: we&apos;ll keep your place.</p>
+      </div>
+    );
+  }
 
-        {allDone && tries < MAX_TRIES && (
-          <p className="mt-4 text-center">
-            <button onClick={() => generate()} className="font-bold text-accent underline">
-              Not quite {childName}? Try another version
+  /* ---------------- Error ---------------- */
+  if (d.phase === "error") {
+    return (
+      <div className="card mt-6 p-8 text-center sm:p-10">
+        <p className="text-6xl">🙈</p>
+        <h2 className="mt-3 font-display text-2xl font-bold">Oops, the studio hit a snag</h2>
+        <p className="mx-auto mt-2 max-w-md text-muted">{d.error}</p>
+        <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:justify-center">
+          <button onClick={retry} className="btn btn-primary">
+            Try again
+          </button>
+          <button onClick={startOver} className="btn btn-ghost">
+            Use different photos
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  /* ---------------- Reveal ---------------- */
+  if (d.phase === "reveal") {
+    const settled = d.scenes.filter((s) => s !== null).length;
+    const allSettled = settled === d.scenes.length;
+    const trailerReady = allSettled && frames.length > 0;
+    const firstDone = d.scenes.some(Boolean);
+    return (
+      <div className="mt-6 space-y-6 pb-24 sm:pb-0">
+        {notice && <p className="animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
+
+        <section className="card overflow-hidden">
+          <div className={`relative bg-gradient-to-br ${story.theme} px-5 pt-7 pb-8 text-center text-white`}>
+            {story.sparkles.map((e, j) => (
+              <span
+                key={j}
+                aria-hidden
+                className="absolute hidden animate-twinkle text-xl sm:block"
+                style={{ left: `${[6, 88, 10, 84][j]}%`, top: `${[12, 10, 78, 74][j]}%`, animationDelay: `${j * 0.5}s` }}
+              >
+                {e}
+              </span>
+            ))}
+            <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">Meet the hero</p>
+            <h2 className="mt-1 font-display text-3xl font-bold sm:text-4xl">🎉 {childName} is ready for adventure!</h2>
+            {d.avatar && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={d.avatar.url}
+                alt={`${childName} as the hero of the movie`}
+                className="mx-auto mt-5 h-72 animate-pop rounded-3xl object-cover shadow-2xl ring-4 ring-white/80 sm:h-80"
+              />
+            )}
+          </div>
+          <div className="grid gap-3 p-5 sm:grid-cols-2">
+            <button onClick={() => setShowTrailer(true)} disabled={!trailerReady} className="btn btn-primary text-lg">
+              {trailerReady ? `▶ Watch ${childName}'s trailer` : `🎨 Painting scenes… ${settled}/${d.scenes.length}`}
             </button>
-          </p>
+            <a href="#order" className="btn btn-ghost text-lg">
+              Get the full movie
+            </a>
+          </div>
+        </section>
+
+        <section>
+          <h3 className="font-display text-2xl font-bold">Scenes from {childName}&apos;s movie</h3>
+          <div className="mt-4 space-y-5">
+            {story.scenes.map((scene, i) => {
+              const s = d.scenes[i];
+              return (
+                <figure key={scene.key} className="card animate-rise overflow-hidden" style={{ animationDelay: `${i * 70}ms` }}>
+                  <div className="relative aspect-[21/9] bg-orange-50">
+                    {s ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={s.url} alt={`Scene ${i + 1} starring ${childName}`} className="h-full w-full animate-pop object-cover" />
+                    ) : s === false ? (
+                      <div className="grid h-full place-items-center p-4 text-center font-bold text-muted">
+                        🎨 This scene will be painted for the full movie
+                      </div>
+                    ) : (
+                      <div className="skeleton grid h-full place-items-center text-sm font-bold text-muted">Painting scene {i + 1}…</div>
+                    )}
+                    <span className="absolute top-2.5 left-2.5 rounded-full bg-black/55 px-2.5 py-0.5 text-xs font-bold text-white backdrop-blur">
+                      Scene {i + 1}
+                    </span>
+                  </div>
+                  <figcaption className="p-4 text-lg leading-snug">{personalize(scene.caption, childName)}</figcaption>
+                </figure>
+              );
+            })}
+          </div>
+        </section>
+
+        {firstDone && (
+          <section className="card p-5 sm:p-6">
+            <div className="flex items-start gap-4">
+              <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-violet-50 text-2xl">🎥</span>
+              <div>
+                <h3 className="font-display text-xl font-bold">Bring {childName} to life</h3>
+                <p className="text-muted">Our AI animator turns the first scene into a 5-second moving clip.</p>
+              </div>
+            </div>
+            {d.clip.state === "idle" && (
+              <button onClick={makeClip} className="btn btn-ghost mt-4 w-full border-accent text-accent">
+                ✨ Animate the first scene
+              </button>
+            )}
+            {d.clip.state === "working" && (
+              <div className="skeleton mt-4 grid aspect-video place-items-center rounded-2xl text-center font-bold text-muted">
+                Animating {childName}… 1–3 minutes.
+                <br />
+                Watch the trailer meanwhile!
+              </div>
+            )}
+            {d.clip.state === "done" && d.clip.url && (
+              <video src={d.clip.url} controls autoPlay muted loop playsInline className="mt-4 w-full rounded-2xl" />
+            )}
+            {d.clip.state === "failed" && (
+              <div className="mt-4 rounded-2xl bg-amber-50 p-4 text-amber-900">
+                <p className="font-bold">{d.clip.error ?? "The clip couldn't be made this time."}</p>
+                <button onClick={makeClip} className="mt-2 font-bold underline">
+                  Try again
+                </button>
+              </div>
+            )}
+          </section>
         )}
 
-        <div className="mt-8 rounded-3xl bg-white p-6 shadow-sm">
-          <h3 className="text-xl font-extrabold">Unlock the full animated movie</h3>
-          <p className="mt-1 text-muted">Narrated, with music, delivered by email within 48 hours. Watch on phone, tablet or TV.</p>
-          <div className="mt-4 grid gap-3 sm:grid-cols-2">
+        {allSettled && (
+          <div className="flex flex-col items-center gap-2 text-center">
+            {d.tries < MAX_TRIES && (
+              <button onClick={regenerate} className="font-bold text-accent underline">
+                Not quite {childName}? Paint another version ({MAX_TRIES - d.tries} left)
+              </button>
+            )}
+            <button onClick={startOver} className="text-sm font-bold text-muted underline">
+              Start over with different photos
+            </button>
+          </div>
+        )}
+
+        <section id="order" className="card scroll-mt-24 p-6 sm:p-8">
+          <h3 className="font-display text-2xl font-bold sm:text-3xl">Get {childName}&apos;s full movie</h3>
+          <ul className="mt-3 grid gap-1.5 text-muted sm:grid-cols-2">
+            <li>🎬 The whole adventure, animated</li>
+            <li>🎙️ Narration that says {childName}&apos;s name</li>
+            <li>🎵 Original music</li>
+            <li>📩 Delivered by email within 48 hours</li>
+          </ul>
+          <div className="mt-5 grid gap-3 sm:grid-cols-2">
             {(Object.keys(OFFERS) as OfferKey[]).map((k) => (
-              <label key={k} className={`cursor-pointer rounded-2xl border-2 p-4 ${offer === k ? "border-accent" : "border-black/10"}`}>
-                <input type="radio" name="offer" className="sr-only" checked={offer === k} onChange={() => setOffer(k)} />
-                <span className="block text-lg font-extrabold">{OFFERS[k].label}</span>
-                <span className="text-2xl font-extrabold">{formatUsd(OFFERS[k].priceCents)}</span>
+              <label
+                key={k}
+                className={`relative cursor-pointer rounded-2xl border-2 p-4 transition ${
+                  d.offer === k ? "border-accent bg-orange-50 shadow-md shadow-accent/15" : "border-black/10"
+                }`}
+              >
+                <input type="radio" name="offer" className="sr-only" checked={d.offer === k} onChange={() => update({ offer: k })} />
                 {k === "pack3" && (
-                  <span className="ml-2 text-sm font-bold text-accent">
-                    {formatUsd(Math.round(OFFERS.pack3.priceCents / 3))} per movie
+                  <span className="absolute -top-2.5 right-3 rounded-full bg-gradient-to-r from-accent to-accent-2 px-2.5 py-0.5 text-xs font-extrabold text-white">
+                    BEST VALUE
                   </span>
                 )}
+                <span className="flex items-center justify-between">
+                  <span className="text-lg font-extrabold">{k === "pack3" ? "3-movie pack" : "One movie"}</span>
+                  <span
+                    className={`grid h-6 w-6 place-items-center rounded-full border-2 ${d.offer === k ? "border-accent bg-accent text-xs text-white" : "border-black/20"}`}
+                  >
+                    {d.offer === k ? "✓" : ""}
+                  </span>
+                </span>
+                <span className="mt-1 block font-display text-3xl font-bold">{formatUsd(OFFERS[k].priceCents)}</span>
+                <span className="text-sm text-muted">
+                  {k === "pack3" ? `${perMovie("pack3")} per movie · pick 2 more stories later` : `${story.title} starring ${childName}`}
+                </span>
               </label>
             ))}
           </div>
-          {error && <p className="mt-3 text-red-600">{error}</p>}
-          <button
-            onClick={checkout}
-            disabled={paying || !allDone}
-            className="mt-5 w-full rounded-full bg-accent px-6 py-4 text-lg font-bold text-white disabled:opacity-50"
-          >
-            {!allDone ? `Finishing the preview… (${done}/${scenes.length})` : paying ? "Opening checkout…" : "Continue to checkout"}
+          {payError && <p className="mt-4 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">{payError}</p>}
+          <button onClick={checkout} disabled={paying || !allSettled} className="btn btn-primary mt-5 w-full text-lg">
+            {!allSettled ? `Finishing the preview… (${settled}/${d.scenes.length})` : paying ? "Opening secure checkout…" : "Continue to checkout →"}
           </button>
-          <p className="mt-3 text-center text-sm text-muted">Secure payment by Stripe · Love it or your money back</p>
+          <p className="mt-3 text-center text-sm text-muted">🔒 Secure payment by Stripe · 💛 Love it or your money back</p>
+        </section>
+
+        <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/90 px-4 pt-3 backdrop-blur-md sm:hidden">
+          <div className="flex gap-2">
+            <button onClick={() => setShowTrailer(true)} disabled={!trailerReady} className="btn btn-ghost flex-1 px-3">
+              ▶ Trailer
+            </button>
+            <a href="#order" className="btn btn-primary flex-[2] px-3">
+              Get the movie · from {formatUsd(OFFERS.single.priceCents)}
+            </a>
+          </div>
         </div>
+
+        {showTrailer && (
+          <Trailer
+            brand={BRAND}
+            storyTitle={story.title}
+            childName={childName}
+            avatarUrl={d.avatar?.url}
+            frames={frames}
+            onClose={() => setShowTrailer(false)}
+          />
+        )}
       </div>
     );
   }
 
+  /* ---------------- Form ---------------- */
   return (
-    <div className="mt-8 rounded-3xl bg-white p-6 shadow-sm sm:p-8">
-      <p className="text-sm font-bold text-muted">Step {step} of 4</p>
+    <form onSubmit={next} noValidate className="card mt-6 p-6 sm:p-8">
+      <div className="flex items-center justify-between text-sm font-bold text-muted">
+        <span>
+          Step {d.step} of 4 · {STEP_TITLES[d.step - 1]}
+        </span>
+        <span>Free preview</span>
+      </div>
+      <div className="mt-2 grid grid-cols-4 gap-1.5" aria-hidden>
+        {[1, 2, 3, 4].map((i) => (
+          <span key={i} className={`h-1.5 rounded-full transition-colors ${i <= d.step ? "bg-gradient-to-r from-accent to-accent-2" : "bg-black/10"}`} />
+        ))}
+      </div>
 
-      {step === 1 && (
-        <div className="mt-3 space-y-5">
-          <h2 className="text-2xl font-extrabold">Tell us about the hero</h2>
-          <input className={input} placeholder="Child's first name" value={name} maxLength={40} onChange={(e) => setName(e.target.value)} />
+      {d.step === 1 && (
+        <div key="s1" className="mt-6 animate-rise space-y-6">
+          <h2 className="font-display text-2xl font-bold sm:text-3xl">Who&apos;s the star of the movie?</h2>
+          <label className="block">
+            <span className="text-sm font-bold text-muted">Child&apos;s first name</span>
+            <input
+              className={input}
+              placeholder="e.g. Timothy"
+              value={d.name}
+              maxLength={30}
+              autoComplete="off"
+              autoCapitalize="words"
+              enterKeyHint="next"
+              onChange={(e) => update({ name: e.target.value })}
+            />
+          </label>
           <div>
-            <p className="mb-2 font-bold">You are their…</p>
+            <p className="mb-2 font-bold">You are {d.name.trim() ? `${d.name.trim()}'s` : "their"}…</p>
             <div className="flex flex-wrap gap-2">
               {RELATIONSHIPS.map((r) => (
-                <button key={r} type="button" className={chip(relationship === r)} onClick={() => setRelationship(r)}>
+                <button key={r} type="button" className={chip(d.relationship === r)} onClick={() => update({ relationship: r })}>
                   {r}
                 </button>
               ))}
@@ -294,70 +756,170 @@ export default function Wizard({ story }: { story: Story }) {
         </div>
       )}
 
-      {step === 2 && (
-        <div className="mt-3 space-y-5">
-          <h2 className="text-2xl font-extrabold">What&apos;s the occasion?</h2>
-          <div className="flex flex-wrap gap-2">
-            {OCCASIONS.map((o) => (
-              <button key={o} type="button" className={chip(occasion === o)} onClick={() => setOccasion(o)}>
-                {o}
+      {d.step === 2 && (
+        <div key="s2" className="mt-6 animate-rise space-y-5">
+          <h2 className="font-display text-2xl font-bold sm:text-3xl">What&apos;s the occasion?</h2>
+          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
+            {OCCASIONS.map(([icon, label]) => (
+              <button
+                key={label}
+                type="button"
+                className={tile(d.occasion === label)}
+                onClick={() => update({ occasion: label })}
+              >
+                <span className="text-3xl">{icon}</span>
+                <span className="font-extrabold">{label}</span>
               </button>
             ))}
           </div>
         </div>
       )}
 
-      {step === 3 && (
-        <div className="mt-3 space-y-4">
-          <h2 className="text-2xl font-extrabold">Add a photo of {childName}</h2>
-          <p className="text-muted">One clear, recent, front-facing photo. Good light, nothing covering the face, only {childName} in the picture.</p>
-          <label className="flex cursor-pointer flex-col items-center justify-center rounded-3xl border-2 border-dashed border-black/15 p-6 text-center">
-            {preview ? (
-              // eslint-disable-next-line @next/next/no-img-element
-              <img src={preview} alt="Selected photo" className="h-48 rounded-2xl object-cover" />
-            ) : (
-              <span className="text-lg font-bold text-accent">📷 Choose a photo</span>
+      {d.step === 3 && (
+        <div key="s3" className="mt-6 animate-rise space-y-5">
+          <div>
+            <h2 className="font-display text-2xl font-bold sm:text-3xl">Add photos of {childName}</h2>
+            <p className="mt-1 text-muted">
+              1 photo works. <strong className="text-foreground">2–3 different photos = the best likeness.</strong>
+            </p>
+          </div>
+          <div className="grid grid-cols-3 gap-3">
+            {photos.map((p, i) => (
+              <div key={p.id} className="relative aspect-square animate-pop overflow-hidden rounded-2xl shadow-md ring-2 ring-white">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img src={p.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
+                <button
+                  type="button"
+                  onClick={() => removePhoto(p.id)}
+                  aria-label={`Remove photo ${i + 1}`}
+                  className="absolute top-1.5 right-1.5 grid h-8 w-8 place-items-center rounded-full bg-black/60 text-lg text-white"
+                >
+                  ×
+                </button>
+                {i === 0 && (
+                  <span className="absolute bottom-1.5 left-1.5 rounded-full bg-white/90 px-2 py-0.5 text-xs font-extrabold">Main</span>
+                )}
+              </div>
+            ))}
+            {photos.length < MAX_PHOTOS && (
+              <label className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-accent/40 bg-orange-50/60 text-center text-accent transition hover:bg-orange-50">
+                <span className="text-3xl leading-none">＋</span>
+                <span className="px-1 text-xs font-extrabold">{photos.length ? "Add another" : "Add photo"}</span>
+                <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={pickPhotos} />
+              </label>
             )}
+          </div>
+          {!photos.length && d.photoRefs.length > 0 && (
+            <p className="rounded-2xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">
+              ✓ {d.photoRefs.length} photo{d.photoRefs.length > 1 ? "s" : ""} already uploaded. Add new ones to replace them.
+            </p>
+          )}
+          <ul className="grid gap-x-4 gap-y-1 rounded-2xl bg-black/[0.03] p-4 text-sm sm:grid-cols-2">
+            <li>✅ Face clearly visible, looking at the camera</li>
+            <li>✅ Good daylight, recent photo</li>
+            <li>✅ Different angles or smiles help</li>
+            <li>🚫 No sunglasses, hats or filters</li>
+            <li>🚫 Only {childName} in the picture</li>
+          </ul>
+
+          <div>
+            <p className="mb-2 font-bold">How should {childName} look in the movie?</p>
+            <div className="grid grid-cols-2 gap-3">
+              {LOOKS.map((l) => (
+                <button key={l.key} type="button" className={tile(d.look === l.key)} onClick={() => update({ look: l.key })}>
+                  <span className="text-2xl">{l.icon}</span>
+                  <span className="font-extrabold">{l.title}</span>
+                  <span className="text-xs text-muted">{l.text}</span>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <label className="flex cursor-pointer items-start gap-3 rounded-2xl border-2 border-black/10 p-4">
             <input
-              type="file"
-              accept="image/jpeg,image/png,image/webp"
-              className="sr-only"
-              onChange={(e) => {
-                const f = e.target.files?.[0] ?? null;
-                setFile(f);
-                setPhotoRef("");
-                setPreview(f ? URL.createObjectURL(f) : null);
-              }}
+              type="checkbox"
+              className="mt-0.5 h-5 w-5 shrink-0 accent-[var(--accent)]"
+              checked={d.consent}
+              onChange={(e) => update({ consent: e.target.checked })}
+            />
+            <span className="text-sm">
+              I&apos;m {childName}&apos;s parent, grandparent or guardian, or I have their permission to use these photos to create the
+              movie.
+            </span>
+          </label>
+          <p className="text-sm text-muted">
+            🔒 Used only for this movie. Never shared or used to train AI. Deleted automatically within 31 days.{" "}
+            <Link href="/privacy" className="underline">
+              Privacy
+            </Link>
+          </p>
+        </div>
+      )}
+
+      {d.step === 4 && (
+        <div key="s4" className="mt-6 animate-rise space-y-5">
+          <h2 className="font-display text-2xl font-bold sm:text-3xl">Last step! Where should we send updates?</h2>
+          <label className="block">
+            <span className="text-sm font-bold text-muted">Your email</span>
+            <input
+              className={input}
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              autoCapitalize="none"
+              enterKeyHint="go"
+              placeholder="you@example.com"
+              value={d.email}
+              onChange={(e) => update({ email: e.target.value })}
             />
           </label>
-          <label className="flex items-start gap-3">
-            <input type="checkbox" className="mt-1 h-5 w-5" checked={consent} onChange={(e) => setConsent(e.target.checked)} />
-            <span>I&apos;m a parent, grandparent or guardian, and I have permission to use this child&apos;s photo to create their movie.</span>
-          </label>
-          <p className="text-sm text-muted">🔒 Used only to make this movie. Never shared, never used to train AI. Deleted automatically within 30 days.</p>
+          <div className="rounded-2xl bg-gradient-to-br from-orange-50 to-pink-50 p-4">
+            <p className="font-extrabold">
+              {story.cover} {story.title}
+            </p>
+            <p className="mt-1 text-sm text-muted">
+              Starring <strong className="text-foreground">{childName}</strong> · {d.occasion || "Any occasion"} ·{" "}
+              {photos.length || d.photoRefs.length} photo{(photos.length || d.photoRefs.length) === 1 ? "" : "s"} ·{" "}
+              {d.look === "real" ? "Real-life look" : "Animated look"}
+            </p>
+          </div>
+          <p className="text-xs text-muted">
+            The preview is free. We&apos;ll only email you about your preview and movie. By continuing you agree to our{" "}
+            <Link href="/terms" className="underline">
+              Terms
+            </Link>{" "}
+            and{" "}
+            <Link href="/privacy" className="underline">
+              Privacy Policy
+            </Link>
+            .
+          </p>
         </div>
       )}
 
-      {step === 4 && (
-        <div className="mt-3 space-y-4">
-          <h2 className="text-2xl font-extrabold">Where should we send the preview?</h2>
-          <input className={input} type="email" placeholder="you@example.com" value={email} onChange={(e) => setEmail(e.target.value)} />
-          <p className="text-sm text-muted">Free preview. You only pay if you love it.</p>
-        </div>
+      {formError && (
+        <p role="alert" className="mt-5 animate-pop rounded-2xl bg-red-50 p-3 font-bold text-red-700">
+          {formError}
+        </p>
       )}
 
-      {formError && <p className="mt-4 text-red-600">{formError}</p>}
-
-      <div className="mt-6 flex gap-3">
-        {step > 1 && (
-          <button onClick={() => setStep(step - 1)} className="rounded-full border border-black/10 px-6 py-3 font-bold">
-            Back
+      <div className="pb-safe sticky bottom-0 -mx-6 mt-6 flex gap-3 border-t border-black/5 bg-white/95 px-6 pt-3 backdrop-blur sm:static sm:mx-0 sm:border-0 sm:bg-transparent sm:p-0">
+        {d.step > 1 && (
+          <button
+            type="button"
+            onClick={() => {
+              setFormError("");
+              update({ step: d.step - 1 });
+            }}
+            className="btn btn-ghost px-5"
+          >
+            ←
           </button>
         )}
-        <button onClick={next} className="flex-1 rounded-full bg-accent px-6 py-3 text-lg font-bold text-white">
-          {step === 4 ? `Create ${childName}'s free preview ✨` : "Next →"}
+        <button type="submit" className="btn btn-primary flex-1 text-lg">
+          {d.step === 4 ? `Create ${d.name.trim() ? `${d.name.trim()}'s` : "the"} free preview ✨` : "Continue →"}
         </button>
       </div>
-    </div>
+    </form>
   );
 }

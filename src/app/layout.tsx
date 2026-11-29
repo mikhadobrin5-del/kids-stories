@@ -1,37 +1,86 @@
-import type { Metadata } from "next";
+import type { Metadata, Viewport } from "next";
 import Link from "next/link";
-import { Nunito } from "next/font/google";
-import { BRAND } from "@/lib/offers";
+import { Fredoka, Nunito } from "next/font/google";
+import { BRAND, COMPANY, SUPPORT_EMAIL } from "@/lib/offers";
 import "./globals.css";
 
 const nunito = Nunito({ variable: "--font-nunito", subsets: ["latin"] });
+const fredoka = Fredoka({ variable: "--font-fredoka", subsets: ["latin"] });
+
+const description =
+  "Upload one photo and see your child star in their own animated adventure. Free preview in about two minutes, before you pay.";
 
 export const metadata: Metadata = {
-  title: `${BRAND} · Your child, the hero of their own animated movie`,
-  description:
-    "Upload one photo and see your child star in an animated adventure. Free preview before you pay.",
+  metadataBase: process.env.NEXT_PUBLIC_SITE_URL ? new URL(process.env.NEXT_PUBLIC_SITE_URL) : undefined,
+  title: { default: `${BRAND} · Your child, the hero of their own animated movie`, template: `%s · ${BRAND}` },
+  description,
+  openGraph: { title: `${BRAND} · Your child stars in their own animated movie`, description, siteName: BRAND, type: "website" },
+  twitter: { card: "summary_large_image" },
+  appleWebApp: { title: BRAND, statusBarStyle: "default" },
+  formatDetection: { telephone: false },
+};
+
+export const viewport: Viewport = {
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+  themeColor: "#fff8f1",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
-    <html lang="en" className={`${nunito.variable} h-full antialiased`}>
-      <body className="min-h-full flex flex-col font-sans">
-        <header className="mx-auto flex w-full max-w-5xl items-center justify-between px-4 py-4">
-          <Link href="/" className="text-lg font-extrabold tracking-tight">
-            🎬 {BRAND}
-          </Link>
-          <Link href="/#stories" className="rounded-full bg-accent px-4 py-2 text-sm font-bold text-white">
-            Create a movie
-          </Link>
+    <html lang="en" className={`${nunito.variable} ${fredoka.variable} h-full antialiased`}>
+      <body className="flex min-h-full flex-col font-sans">
+        <header className="sticky top-0 z-40 border-b border-black/5 bg-background/80 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+          <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4">
+            <Link href="/" className="flex items-center gap-2" aria-label={`${BRAND} home`}>
+              <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-accent to-accent-2 text-lg shadow-md shadow-accent-2/30">
+                🎬
+              </span>
+              <span className="font-display text-lg font-bold tracking-tight sm:text-xl">{BRAND}</span>
+            </Link>
+            <nav className="flex items-center gap-1 sm:gap-5">
+              <Link href="/#how" className="hidden text-sm font-bold text-muted hover:text-foreground md:block">
+                How it works
+              </Link>
+              <Link href="/#pricing" className="hidden text-sm font-bold text-muted hover:text-foreground md:block">
+                Pricing
+              </Link>
+              <Link href="/#faq" className="hidden text-sm font-bold text-muted hover:text-foreground md:block">
+                FAQ
+              </Link>
+              <Link href="/#stories" className="btn btn-primary min-h-10 px-4 py-2 text-sm">
+                Free preview
+              </Link>
+            </nav>
+          </div>
         </header>
+
         <main className="flex-1">{children}</main>
-        <footer className="mx-auto w-full max-w-5xl px-4 py-10 text-sm text-muted">
-          <div className="flex flex-wrap gap-4">
-            <span>© 2026 {BRAND}</span>
-            <Link href="/privacy" className="underline">Photos &amp; privacy</Link>
-            <a href={`mailto:${process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? "hello@example.com"}`} className="underline">
-              Contact
-            </a>
+
+        <footer className="border-t border-black/5 bg-white/60">
+          <div className="mx-auto grid w-full max-w-6xl gap-6 px-4 pt-10 pb-28 text-sm text-muted sm:grid-cols-2 sm:pb-10">
+            <div>
+              <p className="font-display text-lg font-bold text-foreground">🎬 {BRAND}</p>
+              <p className="mt-1 max-w-xs">Personalized animated movies where your child is the hero.</p>
+            </div>
+            <div className="flex flex-wrap gap-x-5 gap-y-2 sm:justify-end">
+              <Link href="/#faq" className="hover:text-foreground">
+                FAQ
+              </Link>
+              <Link href="/privacy" className="hover:text-foreground">
+                Privacy Policy
+              </Link>
+              <Link href="/terms" className="hover:text-foreground">
+                Terms of Service
+              </Link>
+              <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-foreground">
+                Contact
+              </a>
+            </div>
+            <p className="text-xs sm:col-span-2">
+              © 2026 {COMPANY} All rights reserved. {BRAND} is a service of {COMPANY}
+            </p>
           </div>
         </footer>
       </body>

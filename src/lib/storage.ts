@@ -30,6 +30,15 @@ export function isRef(ref: unknown): ref is string {
   return isFalUrl(ref);
 }
 
+export const MAX_PHOTOS = 3;
+
+/** Reads { photoRefs: [...] } (1–3 photos of the same child) or the older { photoRef }. */
+export function readPhotoRefs(body: { photoRefs?: unknown; photoRef?: unknown } | null): string[] | null {
+  const refs: unknown[] = Array.isArray(body?.photoRefs) ? body.photoRefs : body?.photoRef ? [body.photoRef] : [];
+  if (refs.length < 1 || refs.length > MAX_PHOTOS || !refs.every(isRef)) return null;
+  return refs as string[];
+}
+
 const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4" };
 
 async function put(key: string, body: Uint8Array, contentType: string): Promise<string> {

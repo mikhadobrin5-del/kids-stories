@@ -14,29 +14,46 @@ export function falClient() {
   return fal;
 }
 
-const STYLE =
-  "Stylized 3D feature-animation look, soft warm lighting, expressive friendly eyes, rich colours, family-friendly. " +
-  "No text, no logos, no watermarks.";
+// "real" = looks like a real photo of the child (default; best likeness). "toon" = 3D animated-film look.
+export type Look = "real" | "toon";
+export const parseLook = (v: unknown): Look => (v === "toon" ? "toon" : "real");
 
-const LIKENESS =
-  "Keep the child's real likeness so the family instantly recognizes them: same face shape, eye shape and colour, " +
-  "eyebrows, nose, skin tone, hair colour, hair length and hairstyle, and apparent age.";
+const IDENTITY =
+  "Preserve this exact child's identity so the family instantly recognizes them: same face shape and proportions, " +
+  "same eye shape and the SAME EYE COLOUR as in the photos, same eyebrows, nose, lips, smile, teeth and ears, " +
+  "same skin tone, freckles and birthmarks, same hair colour, hair length, texture and hairstyle, same apparent age and build. " +
+  "Do not beautify or idealize, do not enlarge the eyes, do not change the eye colour or hair, do not age the child up or down.";
 
-export function avatarPrompt(): string {
+const STYLE: Record<Look, string> = {
+  real:
+    "Photorealistic cinematic still from a live-action family adventure film: real skin texture, natural proportions, " +
+    "warm soft film lighting, gentle depth of field, rich colours. It must look like a real photo of this same child, " +
+    "not a cartoon, not 3D animation, not a painting.",
+  toon:
+    "High-end 3D animated feature film look, but keep the child's real facial proportions and features instead of generic " +
+    "cartoon features (no oversized eyes, real eye colour, real face shape), soft warm lighting, rich colours.",
+};
+
+const CLEAN = "Family-friendly. No text, no logos, no watermarks, no other people unless described.";
+
+const photosLabel = (n: number) => (n > 1 ? `These ${n} photos all show the same real child.` : "This photo shows a real child.");
+
+export function avatarPrompt(look: Look, photos: number): string {
   return (
-    "Turn the child in this photo into the hero character of an animated family movie. " +
-    LIKENESS +
-    " Full body, standing, gentle smile, simple colourful everyday outfit, plain light background. " +
-    STYLE
+    `${photosLabel(photos)} Create the hero portrait for their personalized movie: full body, standing, relaxed natural smile, ` +
+    "a simple colourful everyday outfit, plain soft light background. " +
+    `${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
 }
 
-export function scenePrompt(scene: string): string {
+export function scenePrompt(scene: string, look: Look, photos: number): string {
+  const real = photos > 1 ? `Images 2 to ${photos + 1} are real photos` : "Image 2 is a real photo";
   return (
-    "Using the character in the reference image as the hero (keep exactly the same face, hair, skin tone and age), " +
-    `render one cinematic frame from an animated family movie: ${scene}. ` +
-    "The hero is clearly visible and their face is turned toward the camera. " +
-    STYLE
+    "Image 1 is the hero's approved movie portrait (use it for the outfit and overall look). " +
+    `${real} of the same child: match the face to the real photo${photos > 1 ? "s" : ""} exactly. ` +
+    `Render one wide cinematic frame from their movie: ${scene}. ` +
+    "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
+    `${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
 }
 
@@ -60,10 +77,11 @@ export function isFalUrl(url: unknown): url is string {
 // Image-to-video for the short animated clip (5 s). Also swappable via env.
 export const VIDEO_MODEL = process.env.FAL_VIDEO_MODEL || "fal-ai/kling-video/v2.5-turbo/standard/image-to-video";
 
-export function clipPrompt(scene: string): string {
+export function clipPrompt(scene: string, look: Look = "real"): string {
   return (
     `Gentle cinematic camera push-in. ${scene}. The hero moves naturally, smiles and looks around with wonder; ` +
-    "soft ambient motion in the background. Keep the hero's face consistent. Animated family movie style."
+    "soft ambient motion in the background. Keep the hero's face exactly the same throughout. " +
+    (look === "real" ? "Live-action family film look." : "3D animated family film look.")
   );
 }
 
