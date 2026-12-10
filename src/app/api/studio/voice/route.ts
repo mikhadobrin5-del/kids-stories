@@ -30,8 +30,7 @@ export async function POST(request: Request) {
         const r = await fal.subscribe(VOICE_MODEL, {
           input: {
             text,
-            voice,
-            language_code: lang,
+            voice, // multilingual v2 reads the language from the text (it rejects language_code)
             stability: 0.45,
             similarity_boost: 0.75,
             style: 0.35,
