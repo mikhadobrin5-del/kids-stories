@@ -51,6 +51,8 @@ type Draft = {
   tries: number;
   offer: OfferKey;
   clip: Clip;
+  /** Studio: a 10-second animated shot per scene, for the cut of the whole movie. */
+  shots: Clip[];
   error: string;
   savedAt: number;
 };
@@ -75,9 +77,19 @@ const blank = (): Draft => ({
   tries: 0,
   offer: "pack3",
   clip: { state: "idle" },
+  shots: [],
   error: "",
   savedAt: 0,
 });
+
+/** A copy of `shots` with shot `i` replaced (holes filled in, so it survives JSON). */
+function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
+  const out = Array.from({ length: Math.max(shots.length, i + 1) }, (_, k): Clip => shots[k] ?? { state: "idle" });
+  out[i] = shot;
+  return out;
+}
+
+const isImage = (f: File) => f.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(f.name);
 
 class JobFailed extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -157,7 +169,9 @@ export default function Wizard({ story }: { story: Story }) {
   const [notice, setNotice] = useState("");
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState("");
-  const [showTrailer, setShowTrailer] = useState(false);
+  const [show, setShow] = useState<"" | "trailer" | "film">("");
+  const [studio, setStudio] = useState(false);
+  const [dragging, setDragging] = useState(false);
   const [now, setNow] = useState(0);
   const run = useRef(0);
 
@@ -261,6 +275,19 @@ export default function Wizard({ story }: { story: Story }) {
     [update],
   );
 
+  const resumeShot = useCallback(
+    async (i: number, job: string) => {
+      const mine = (c: Draft) => c.shots[i]?.job === job; // ignore it if the preview was redone meanwhile
+      try {
+        const v = await waitFor(job, "video", 12 * 60_000, () => run.current >= 0);
+        update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "done", url: v.url, job }) } : {}));
+      } catch {
+        if (run.current >= 0) update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "failed" }) } : {}));
+      }
+    },
+    [update],
+  );
+
   // Restore a saved draft (and resume any pictures still being painted).
   useEffect(() => {
     let saved: Draft | null = null;
@@ -276,15 +303,20 @@ export default function Wizard({ story }: { story: Story }) {
       setD(saved);
       if (saved.phase === "working" || (saved.phase === "reveal" && saved.scenes.some((s) => s === null))) void pipeline();
       if (saved.clip.state === "working" && saved.clip.job) void resumeClip(saved.clip.job);
+      saved.shots.forEach((s, i) => {
+        if (s.state === "working" && s.job) void resumeShot(i, s.job);
+      });
       if (new URLSearchParams(window.location.search).has("cancelled") && saved.phase === "reveal") {
         setNotice("No worries, your preview is saved here. Order whenever you're ready.");
       }
     }
+    // The studio tools (animating the whole movie) are for the team: /create/<story>?studio=1
+    if (new URLSearchParams(window.location.search).has("studio")) setStudio(true);
     setLoaded(true);
     return () => {
       run.current = -1; // stop polling when leaving the page
     };
-  }, [pipeline, resumeClip, storageKey]);
+  }, [pipeline, resumeClip, resumeShot, storageKey]);
 
   // Keep the screen awake while the studio is working (mobile), and tick the progress bar.
   useEffect(() => {
@@ -329,6 +361,7 @@ export default function Wizard({ story }: { story: Story }) {
         sceneJobs: [],
         scenes: [],
         clip: { state: "idle" },
+        shots: [],
       }));
       scrollTop();
       void pipeline();
@@ -338,16 +371,47 @@ export default function Wizard({ story }: { story: Story }) {
     scrollTop();
   }
 
-  function pickPhotos(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []).filter((f) => f.type.startsWith("image/") || f.name.match(/\.(jpe?g|png|webp)$/i));
-    e.target.value = "";
+  // Several photos at once: picked together in the file dialog, or dragged onto the photo area.
+  function addPhotos(list: File[]) {
+    const files = list.filter(isImage);
     const room = MAX_PHOTOS - photosRef.current.length;
-    setFormError(files.length > room ? `You can add up to ${MAX_PHOTOS} photos.` : "");
-    const added = files.slice(0, room).map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
+    setFormError(
+      list.length && !files.length
+        ? "Please choose JPG, PNG or WebP photos."
+        : room <= 0
+          ? `You already have ${MAX_PHOTOS} photos. Remove one to add another.`
+          : files.length > room
+            ? `Added the first ${room} photo${room > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.`
+            : "",
+    );
+    const added = files.slice(0, Math.max(0, room)).map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
     if (!added.length) return;
     setPhotoList([...photosRef.current, ...added]);
     update({ photoRefs: [] }); // a new set of photos gets uploaded fresh
   }
+
+  function pickPhotos(e: React.ChangeEvent<HTMLInputElement>) {
+    const files = Array.from(e.target.files ?? []);
+    e.target.value = "";
+    addPhotos(files);
+  }
+
+  const dropZone = {
+    onDragOver: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes("Files")) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = "copy";
+      setDragging(true);
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
+    },
+    onDrop: (e: React.DragEvent) => {
+      e.preventDefault();
+      setDragging(false);
+      addPhotos(Array.from(e.dataTransfer.files));
+    },
+  };
 
   function removePhoto(id: string) {
     const p = photosRef.current.find((x) => x.id === id);
@@ -370,6 +434,7 @@ export default function Wizard({ story }: { story: Story }) {
       sceneJobs: [],
       scenes: [],
       clip: { state: "idle" },
+      shots: [],
       phase: "working",
       stage: "avatar",
       stageAt: Date.now(),
@@ -380,7 +445,7 @@ export default function Wizard({ story }: { story: Story }) {
 
   function startOver() {
     run.current++;
-    update({ phase: "form", step: 3, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], clip: { state: "idle" }, error: "" });
+    update({ phase: "form", step: 3, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], clip: { state: "idle" }, shots: [], error: "" });
     setPhotoList([]);
     scrollTop();
   }
@@ -401,6 +466,36 @@ export default function Wizard({ story }: { story: Story }) {
     } catch (e) {
       update({ clip: { state: "failed", error: e instanceof Error ? e.message : undefined } });
     }
+  }
+
+  async function shootScene(i: number) {
+    const s = dRef.current.scenes[i];
+    if (!s) return;
+    try {
+      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
+        imageRef: s.ref,
+        story: story.slug,
+        scene: story.scenes[i].key,
+        look: dRef.current.look,
+        long: true,
+      });
+      update((cur) => ({ shots: setShot(cur.shots, i, { state: "working", job: requestId }) }));
+      await resumeShot(i, requestId);
+    } catch (e) {
+      const error = e instanceof Error ? e.message : undefined;
+      update((cur) => ({ shots: setShot(cur.shots, i, { state: "failed", error }) }));
+    }
+  }
+
+  // Studio: animate every painted scene into a 10-second shot, for the cut of the whole movie.
+  async function makeFilm() {
+    const c = dRef.current;
+    const todo = story.scenes.map((_, i) => i).filter((i) => c.scenes[i] && !["done", "working"].includes(c.shots[i]?.state));
+    if (!todo.length) return;
+    let shots = c.shots;
+    for (const i of todo) shots = setShot(shots, i, { state: "working" });
+    update({ shots });
+    await Promise.all(todo.map(shootScene));
   }
 
   async function checkout() {
@@ -427,14 +522,24 @@ export default function Wizard({ story }: { story: Story }) {
     }
   }
 
-  const frames: TrailerFrame[] = useMemo(
-    () =>
-      story.scenes.flatMap((sc, i) => {
-        const s = d.scenes[i];
-        return s ? [{ url: s.url, caption: personalize(sc.caption, d.name.trim() || "your child") }] : [];
-      }),
-    [d.scenes, d.name, story.scenes],
-  );
+  // The trailer plays the teaser clip in place of its still; the studio cut plays a shot for every scene.
+  const frames: TrailerFrame[] = useMemo(() => {
+    const teaserAt = d.scenes.findIndex(Boolean);
+    return story.scenes.flatMap((sc, i) => {
+      const s = d.scenes[i];
+      if (!s) return [];
+      const shot = d.shots[i];
+      const clip =
+        show === "film"
+          ? shot?.state === "done"
+            ? shot.url
+            : undefined
+          : i === teaserAt && d.clip.state === "done"
+            ? d.clip.url
+            : undefined;
+      return [{ url: s.url, caption: personalize(sc.caption, d.name.trim() || "your child"), clip }];
+    });
+  }, [d.scenes, d.shots, d.clip, d.name, show, story.scenes]);
 
   const chip = (active: boolean) =>
     `min-h-11 rounded-full border-2 px-4 py-2 font-bold transition ${
@@ -529,6 +634,10 @@ export default function Wizard({ story }: { story: Story }) {
     const allSettled = settled === d.scenes.length;
     const trailerReady = allSettled && frames.length > 0;
     const firstDone = d.scenes.some(Boolean);
+    const painted = d.scenes.filter(Boolean).length;
+    const shotsDone = d.shots.filter((x) => x.state === "done").length;
+    const shotsBusy = d.shots.some((x) => x.state === "working");
+    const showStudio = studio || d.shots.some((x) => x.state !== "idle");
     return (
       <div className="mt-6 space-y-6 pb-24 sm:pb-0">
         {notice && <p className="animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
@@ -557,7 +666,7 @@ export default function Wizard({ story }: { story: Story }) {
             )}
           </div>
           <div className="grid gap-3 p-5 sm:grid-cols-2">
-            <button onClick={() => setShowTrailer(true)} disabled={!trailerReady} className="btn btn-primary text-lg">
+            <button onClick={() => setShow("trailer")} disabled={!trailerReady} className="btn btn-primary text-lg">
               {trailerReady ? `▶ Watch ${childName}'s trailer` : `🎨 Painting scenes… ${settled}/${d.scenes.length}`}
             </button>
             <a href="#order" className="btn btn-ghost text-lg">
@@ -630,6 +739,62 @@ export default function Wizard({ story }: { story: Story }) {
           </section>
         )}
 
+        {showStudio && allSettled && firstDone && (
+          <section className="card p-5 sm:p-6">
+            <div className="flex items-start gap-4">
+              <span className="grid h-12 w-12 shrink-0 place-items-center rounded-2xl bg-orange-50 text-2xl">🎬</span>
+              <div>
+                <h3 className="font-display text-xl font-bold">Studio: {childName}&apos;s whole movie</h3>
+                <p className="text-muted">
+                  Every scene becomes a 10-second animated shot, then they play as one movie with titles and music.
+                </p>
+              </div>
+            </div>
+            <div className="mt-4 grid grid-cols-5 gap-2">
+              {story.scenes.map((sc, i) => {
+                const s = d.scenes[i];
+                const st = d.shots[i]?.state ?? "idle";
+                return (
+                  <div key={sc.key} className="relative aspect-video overflow-hidden rounded-xl bg-orange-50">
+                    {s && (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={s.url} alt="" className={`h-full w-full object-cover ${st === "done" ? "" : "opacity-50"}`} />
+                    )}
+                    <span className="absolute inset-0 grid place-items-center text-lg" aria-label={`Scene ${i + 1}: ${st}`}>
+                      {st === "done" ? (
+                        "✅"
+                      ) : st === "working" ? (
+                        <span className="h-6 w-6 animate-spin rounded-full border-[3px] border-white/50 border-t-accent" />
+                      ) : st === "failed" ? (
+                        "⚠️"
+                      ) : (
+                        ""
+                      )}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+            {shotsBusy && (
+              <p className="mt-3 text-center font-bold text-muted">
+                Animating… {shotsDone}/{painted} ready. Each shot takes 2–6 minutes, all at the same time.
+              </p>
+            )}
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              {!shotsBusy && shotsDone < painted && (
+                <button onClick={makeFilm} className="btn btn-ghost border-accent text-accent">
+                  ✨ {shotsDone ? `Animate the other ${painted - shotsDone} scenes` : `Animate all ${painted} scenes`}
+                </button>
+              )}
+              {shotsDone > 0 && !shotsBusy && (
+                <button onClick={() => setShow("film")} className="btn btn-primary">
+                  ▶ Watch {childName}&apos;s movie
+                </button>
+              )}
+            </div>
+          </section>
+        )}
+
         {allSettled && (
           <div className="flex flex-col items-center gap-2 text-center">
             {d.tries < MAX_TRIES && (
@@ -689,7 +854,7 @@ export default function Wizard({ story }: { story: Story }) {
 
         <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/90 px-4 pt-3 backdrop-blur-md sm:hidden">
           <div className="flex gap-2">
-            <button onClick={() => setShowTrailer(true)} disabled={!trailerReady} className="btn btn-ghost flex-1 px-3">
+            <button onClick={() => setShow("trailer")} disabled={!trailerReady} className="btn btn-ghost flex-1 px-3">
               ▶ Trailer
             </button>
             <a href="#order" className="btn btn-primary flex-[2] px-3">
@@ -698,14 +863,15 @@ export default function Wizard({ story }: { story: Story }) {
           </div>
         </div>
 
-        {showTrailer && (
+        {show && (
           <Trailer
             brand={BRAND}
             storyTitle={story.title}
             childName={childName}
             avatarUrl={d.avatar?.url}
             frames={frames}
-            onClose={() => setShowTrailer(false)}
+            film={show === "film"}
+            onClose={() => setShow("")}
           />
         )}
       </div>
@@ -780,10 +946,14 @@ export default function Wizard({ story }: { story: Story }) {
           <div>
             <h2 className="font-display text-2xl font-bold sm:text-3xl">Add photos of {childName}</h2>
             <p className="mt-1 text-muted">
-              1 photo works. <strong className="text-foreground">2–3 different photos = the best likeness.</strong>
+              1 photo works. <strong className="text-foreground">2–3 different photos = the best likeness.</strong> Select
+              several at once<span className="hidden sm:inline">, or drag them here</span>.
             </p>
           </div>
-          <div className="grid grid-cols-3 gap-3">
+          <div
+            {...dropZone}
+            className={`grid grid-cols-3 gap-3 rounded-2xl transition ${dragging ? "bg-orange-50 ring-4 ring-accent/40 ring-offset-4" : ""}`}
+          >
             {photos.map((p, i) => (
               <div key={p.id} className="relative aspect-square animate-pop overflow-hidden rounded-2xl shadow-md ring-2 ring-white">
                 {/* eslint-disable-next-line @next/next/no-img-element */}
@@ -802,9 +972,17 @@ export default function Wizard({ story }: { story: Story }) {
               </div>
             ))}
             {photos.length < MAX_PHOTOS && (
-              <label className="flex aspect-square cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-accent/40 bg-orange-50/60 text-center text-accent transition hover:bg-orange-50">
+              <label
+                className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-accent/40 bg-orange-50/60 text-center text-accent transition hover:bg-orange-50 ${
+                  photos.length ? "aspect-square" : "col-span-3 py-8"
+                }`}
+              >
                 <span className="text-3xl leading-none">＋</span>
-                <span className="px-1 text-xs font-extrabold">{photos.length ? "Add another" : "Add photo"}</span>
+                <span className="px-1 text-xs font-extrabold sm:text-sm">{photos.length ? "Add more" : "Add photos"}</span>
+                <span className="px-1 text-[11px] font-bold text-accent/70 sm:text-xs">
+                  {photos.length ? `up to ${MAX_PHOTOS - photos.length} more` : `Select up to ${MAX_PHOTOS} at once`}
+                  {!photos.length && <span className="hidden sm:inline"> · or drop them here</span>}
+                </span>
                 <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={pickPhotos} />
               </label>
             )}
