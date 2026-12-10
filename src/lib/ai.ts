@@ -46,12 +46,13 @@ export function avatarPrompt(look: Look, photos: number): string {
   );
 }
 
-export function scenePrompt(scene: string, look: Look, photos: number): string {
+export function scenePrompt(scene: string, outfit: string, look: Look, photos: number): string {
   const real = photos > 1 ? `Images 2 to ${photos + 1} are real photos` : "Image 2 is a real photo";
   return (
-    "Image 1 is the hero's approved movie portrait (use it for the outfit and overall look). " +
+    "Image 1 is the hero's approved movie portrait (use it for the face, hair and overall look, but NOT for the clothes). " +
     `${real} of the same child: match the face to the real photo${photos > 1 ? "s" : ""} exactly. ` +
     `Render one wide cinematic frame from their movie: ${scene}. ` +
+    `In this movie the hero always wears ${outfit}. Do not reuse the clothes from the portrait or the photos. ` +
     "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
     `${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
