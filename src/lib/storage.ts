@@ -8,7 +8,7 @@ import { falClient, isFalUrl } from "@/lib/ai";
 //   https://…fal.media/… — fal storage, used only when B2 is not configured
 // The browser never gets B2 credentials; it gets short-lived signed URLs for display.
 
-const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4)$/;
+const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3)$/;
 
 let s3: S3Client | null = null;
 function b2(): { client: S3Client; bucket: string } | null {
@@ -39,7 +39,7 @@ export function readPhotoRefs(body: { photoRefs?: unknown; photoRef?: unknown } 
   return refs as string[];
 }
 
-const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4" };
+const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mp3: "audio/mpeg" };
 
 async function put(key: string, body: Uint8Array, contentType: string): Promise<string> {
   const store = b2()!;
@@ -54,7 +54,7 @@ export async function storePhoto(file: File): Promise<string> {
 }
 
 /** Copy a finished fal result into our bucket under previews/, keyed by the job id (idempotent). */
-export async function storeResult(falUrl: string, jobId: string, ext: "jpg" | "png" | "webp" | "mp4"): Promise<string> {
+export async function storeResult(falUrl: string, jobId: string, ext: "jpg" | "png" | "webp" | "mp4" | "mp3"): Promise<string> {
   if (!b2()) return falUrl;
   const r = await fetch(falUrl);
   if (!r.ok) throw new Error(`fetch result failed: ${r.status}`);

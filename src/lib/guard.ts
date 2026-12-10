@@ -14,7 +14,9 @@ export const LIMITS = {
   avatar: 10,
   scenes: 10,
   clip: 4,
-  film: 6, // 10-second shots for the studio cut of the whole movie (5 scenes + a retry)
+  film: 8, // 10-second shots for the studio cut of the whole movie (5–6 scenes + a retry)
+  voice: 12, // narration for a studio cut (one call narrates every scene)
+  music: 3, // composing a story's soundtrack (done once per story, then pinned in stories.ts)
   checkout: 30,
 } as const;
 

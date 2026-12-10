@@ -1,14 +1,34 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import type { Lang } from "@/lib/stories";
 
 // A "movie trailer" made in the browser from the preview frames: title card, the 5 scenes with
 // slow Ken Burns camera moves and captions, an end card, and a little generated soundtrack.
 // Scenes that have an AI-animated clip play the clip instead of the still. With a clip for every
 // scene it becomes the studio cut of the movie (`film`), which ends with "The End".
+// Sound: the story's soundtrack if it has one (else a little generated tune), plus a narrator
+// line per scene when the studio has recorded one; the music dips under the narrator.
 // It's drawn on a <canvas>, and can be recorded to a video file with MediaRecorder.
 
-export type TrailerFrame = { url: string; caption: string; clip?: string };
+export type TrailerFrame = { url: string; caption: string; clip?: string; voice?: string };
+
+const WORDS = {
+  en: {
+    presents: "PRESENTS",
+    title: (t: string) => `in ${t}`,
+    end: "The End",
+    starring: (n: string) => `Starring ${n}`,
+    host: (h: string) => `Make one for your little hero at ${h}`,
+  },
+  ru: {
+    presents: "ПРЕДСТАВЛЯЕТ",
+    title: (t: string) => `в фильме «${t}»`,
+    end: "Конец",
+    starring: (n: string) => `В главной роли: ${n}`,
+    host: (h: string) => `Фильм для вашего героя: ${h}`,
+  },
+} as const;
 
 type Props = {
   brand: string;
@@ -17,8 +37,72 @@ type Props = {
   avatarUrl?: string;
   frames: TrailerFrame[];
   film?: boolean;
+  /** The story's soundtrack (an audio file); without it a little tune is generated. */
+  music?: string;
+  /** Language of the title and end cards (the captions come already written). */
+  lang?: Lang;
   onClose: () => void;
 };
+
+const VOICE_IN = 0.5; // the narrator starts this long after the scene starts
+const MUSIC = 0.5; // soundtrack level, and under the narrator
+const MUSIC_UNDER = 0.16;
+
+async function loadAudio(url: string): Promise<AudioBuffer | null> {
+  try {
+    const r = await fetch(url, { mode: "cors", signal: AbortSignal.timeout(60_000) });
+    if (!r.ok) return null;
+    // AudioBuffers aren't tied to a context, so decode offline and play them in the live one later.
+    return await new OfflineAudioContext(2, 44_100, 44_100).decodeAudioData(await r.arrayBuffer());
+  } catch {
+    return null;
+  }
+}
+
+/** Schedule the soundtrack and the narrator from the start of the movie. Returns the bus (disconnect to silence) and the sources. */
+function scheduleSoundtrack(
+  ctx: AudioContext,
+  outputs: AudioNode[],
+  a: { music: AudioBuffer | null; voices: (AudioBuffer | null)[]; starts: number[] },
+  total: number,
+): { bus: GainNode; sources: AudioScheduledSourceNode[] } {
+  const t0 = ctx.currentTime + 0.05;
+  const sources: AudioScheduledSourceNode[] = [];
+  const voiceAt = a.voices.flatMap((v, i) => (v ? [{ v, at: t0 + a.starts[i] + VOICE_IN }] : []));
+
+  let bus: GainNode;
+  if (a.music) {
+    bus = ctx.createGain();
+    outputs.forEach((o) => bus.connect(o));
+    const level = ctx.createGain();
+    level.connect(bus);
+    const g = level.gain;
+    g.setValueAtTime(0.0001, t0);
+    g.linearRampToValueAtTime(MUSIC, t0 + 1.5);
+    for (const { v, at } of voiceAt) {
+      g.setTargetAtTime(MUSIC_UNDER, at - 0.35, 0.12);
+      g.setTargetAtTime(MUSIC, at + v.duration + 0.25, 0.4);
+    }
+    g.setTargetAtTime(0.0001, t0 + total - 2.6, 0.6);
+    const src = ctx.createBufferSource();
+    src.buffer = a.music;
+    src.loop = a.music.duration < total;
+    src.connect(level);
+    src.start(t0);
+    src.stop(t0 + total + 0.5);
+    sources.push(src);
+  } else {
+    bus = scheduleMusic(ctx, outputs, total);
+  }
+  for (const { v, at } of voiceAt) {
+    const src = ctx.createBufferSource();
+    src.buffer = v;
+    outputs.forEach((o) => src.connect(o));
+    src.start(at);
+    sources.push(src);
+  }
+  return { bus, sources };
+}
 
 const W = 1280;
 const H = 720;
@@ -219,6 +303,8 @@ type Assets = {
   avatar: HTMLImageElement | null;
   frames: (HTMLImageElement | null)[];
   clips: (HTMLVideoElement | null)[];
+  voices: (AudioBuffer | null)[];
+  music: AudioBuffer | null;
   family: string;
   /** When each scene starts, how long it holds the screen (the crossfade comes on top), and when the end card starts. */
   starts: number[];
@@ -226,14 +312,31 @@ type Assets = {
   outroAt: number;
 };
 
-export default function Trailer({ brand, storyTitle, childName, avatarUrl, frames: initialFrames, film = false, onClose }: Props) {
+export default function Trailer({
+  brand,
+  storyTitle,
+  childName,
+  avatarUrl,
+  frames: initialFrames,
+  film = false,
+  music,
+  lang = "en",
+  onClose,
+}: Props) {
+  const words = WORDS[lang];
   // Snapshot the frames on open, so a clip finishing in the background doesn't restart the show.
   const [frames] = useState(initialFrames);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const assets = useRef<Assets | null>(null);
   const clock = useRef({ offset: 0, start: 0, running: false });
   const raf = useRef(0);
-  const audio = useRef<{ ctx: AudioContext; speaker: GainNode; recDest: MediaStreamAudioDestinationNode; music?: GainNode } | null>(null);
+  const audio = useRef<{
+    ctx: AudioContext;
+    speaker: GainNode;
+    recDest: MediaStreamAudioDestinationNode;
+    music?: GainNode;
+    sources?: AudioScheduledSourceNode[];
+  } | null>(null);
   const recorder = useRef<MediaRecorder | null>(null);
   const lastUi = useRef(0);
 
@@ -314,15 +417,15 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
         ctx.fillStyle = "rgba(255,255,255,0.75)";
         ctx.font = `700 28px ${fam}`;
-        ctx.fillText(`${brand.toUpperCase()} PRESENTS`, x, 250);
+        ctx.fillText(`${brand.toUpperCase()} ${words.presents}`, x, 250);
         const k = ease((u - 0.9) / 0.7);
         ctx.globalAlpha = alpha * k;
         fitFont(ctx, childName, 700, 120, fam, hasAvatar ? W - x - 60 : W - 160);
         gradientText(childName, x, 380 + (1 - k) * 24);
         ctx.globalAlpha = alpha * ease((u - 1.6) / 0.7);
         ctx.fillStyle = "#fff";
-        fitFont(ctx, `in ${storyTitle}`, 600, 46, fam, hasAvatar ? W - x - 60 : W - 160);
-        ctx.fillText(`in ${storyTitle}`, x, 450);
+        fitFont(ctx, words.title(storyTitle), 600, 46, fam, hasAvatar ? W - x - 60 : W - 160);
+        ctx.fillText(words.title(storyTitle), x, 450);
       };
 
       const scene = (alpha: number, u: number, i: number) => {
@@ -385,12 +488,12 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         ctx.textAlign = "center";
         if (film) {
           ctx.globalAlpha = alpha * ease((u - 0.4) / 0.7);
-          fitFont(ctx, "The End", 700, 110, fam, W - 160);
-          gradientText("The End", W / 2, 440);
+          fitFont(ctx, words.end, 700, 110, fam, W - 160);
+          gradientText(words.end, W / 2, 440);
           ctx.globalAlpha = alpha * ease((u - 1) / 0.6);
           ctx.fillStyle = "#fff";
-          fitFont(ctx, `Starring ${childName}`, 600, 44, fam, W - 160);
-          ctx.fillText(`Starring ${childName}`, W / 2, 515);
+          fitFont(ctx, words.starring(childName), 600, 44, fam, W - 160);
+          ctx.fillText(words.starring(childName), W / 2, 515);
         } else {
           ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
           ctx.fillStyle = "rgba(255,255,255,0.75)";
@@ -406,7 +509,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         ctx.fillStyle = "#fff";
         ctx.globalAlpha = alpha * ease((u - 1.6) / 0.6) * 0.7;
         ctx.font = `600 24px ${fam}`;
-        ctx.fillText(host ? `Make one for your little hero at ${host}` : brand, W / 2, 650);
+        ctx.fillText(host ? words.host(host) : brand, W / 2, 650);
       };
 
       // Segments overlap by FADE seconds; the later one fades in on top.
@@ -428,30 +531,38 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       }
       ctx.globalAlpha = 1;
     },
-    [brand, childName, film, frames, host, storyTitle],
+    [brand, childName, film, frames, host, storyTitle, words],
   );
 
   // Load the pictures and the brand font, then show the title card as the poster.
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const family =
-        getComputedStyle(document.documentElement).getPropertyValue("--font-fredoka").trim() || "system-ui, sans-serif";
-      const [avatar, imgs, clips] = await Promise.all([
+      // The display font has no Cyrillic, so Russian cards use the body font.
+      const font = getComputedStyle(document.documentElement).getPropertyValue(lang === "ru" ? "--font-nunito" : "--font-fredoka").trim();
+      const family = font ? `${font}, system-ui, sans-serif` : "system-ui, sans-serif";
+      const [avatar, imgs, clips, voices, track] = await Promise.all([
         avatarUrl ? loadImage(avatarUrl) : Promise.resolve(null),
         Promise.all(frames.map((f) => loadImage(f.url))),
         Promise.all(frames.map((f) => (f.clip ? loadClip(f.clip) : Promise.resolve(null)))),
+        Promise.all(frames.map((f) => (f.voice ? loadAudio(f.voice) : Promise.resolve(null)))),
+        music ? loadAudio(music) : Promise.resolve(null),
       ]);
-      await document.fonts?.load(`700 40px ${family}`).catch(() => undefined);
+      await document.fonts?.load(`700 40px ${family}`, lang === "ru" ? "Конец фильма" : "The End").catch(() => undefined);
       if (cancelled) {
         clips.forEach((v) => v && releaseClip(v));
         return;
       }
-      // A clip holds the screen for its whole length; its last moment plays under the crossfade.
-      const durs = clips.map((v) => (v ? Math.min(v.duration, 12) - FADE : SCENE));
+      // A clip holds the screen for its whole length (its last moment plays under the crossfade),
+      // and a scene always lasts until its narrator has finished, holding the clip's last frame.
+      const durs = clips.map((v, i) => {
+        const base = v ? Math.min(v.duration, 12) - FADE : SCENE;
+        const said = voices[i] ? VOICE_IN + voices[i]!.duration + 0.9 : 0;
+        return Math.max(base, said);
+      });
       const starts = durs.map((_, i) => INTRO + durs.slice(0, i).reduce((x, y) => x + y, 0));
       const outroAt = INTRO + durs.reduce((x, y) => x + y, 0);
-      assets.current = { avatar, frames: imgs, clips, family, starts, durs, outroAt };
+      assets.current = { avatar, frames: imgs, clips, voices, music: track, family, starts, durs, outroAt };
       setTotal(outroAt + OUTRO);
       const c = canvasRef.current;
       setCanRecord(!!pickMime() && !!c && typeof c.captureStream === "function");
@@ -461,7 +572,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
     return () => {
       cancelled = true;
     };
-  }, [avatarUrl, draw, frames]);
+  }, [avatarUrl, draw, frames, lang, music]);
 
   // Keep each scene's clip in step with the movie clock: it plays while its scene is on screen.
   const syncClips = useCallback((t: number, running: boolean) => {
@@ -529,14 +640,20 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       if (!assets.current) return;
       const au = ensureAudio();
       const c = clock.current;
-      if (fromStart || c.offset >= total) {
-        c.offset = 0;
-        if (au) {
-          au.music?.disconnect();
-          au.music = scheduleMusic(au.ctx, [au.speaker, au.recDest], total);
-        }
-      } else if (au && !au.music) {
-        au.music = scheduleMusic(au.ctx, [au.speaker, au.recDest], total - c.offset);
+      if (fromStart || c.offset >= total) c.offset = 0;
+      // The soundtrack is scheduled from the start; pausing suspends the audio clock, so it stays in sync.
+      if (au && (c.offset === 0 || !au.music)) {
+        au.music?.disconnect();
+        au.sources?.forEach((x) => {
+          try {
+            x.stop();
+          } catch {
+            /* not started */
+          }
+        });
+        const { bus, sources } = scheduleSoundtrack(au.ctx, [au.speaker, au.recDest], assets.current, total);
+        au.music = bus;
+        au.sources = sources;
       }
       au?.ctx.resume().catch(() => undefined);
       c.start = performance.now();
@@ -580,7 +697,8 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         stream.getVideoTracks().forEach((t) => t.stop());
         const type = (mr.mimeType || mime).split(";")[0];
         const blob = new Blob(chunks, { type });
-        const safe = childName.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "hero";
+        // ASCII only: some browsers drop a download name with other letters.
+        const safe = childName.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || "my";
         const file = new File([blob], `${safe}-${film ? "movie" : "trailer"}.${type.includes("mp4") ? "mp4" : "webm"}`, { type });
         setRec({ state: blob.size > 0 ? "done" : "error", file, url: URL.createObjectURL(blob) });
       };
@@ -597,7 +715,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
   const share = async () => {
     if (!rec.file) return;
     try {
-      await navigator.share({ files: [rec.file], title: `${childName} in ${storyTitle}` });
+      await navigator.share({ files: [rec.file], title: `${childName} ${words.title(storyTitle)}` });
     } catch {
       /* cancelled */
     }
@@ -648,8 +766,8 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         ×
       </button>
       <div className="w-full max-w-4xl" style={{ width: "min(100%, calc((100dvh - 11rem) * 16 / 9))" }}>
-        <p className="mb-3 text-center font-display text-lg font-bold text-white">
-          🎬 {childName} in {storyTitle}
+        <p className={`mb-3 text-center text-lg font-bold text-white ${lang === "ru" ? "font-sans" : "font-display"}`}>
+          🎬 {childName} {words.title(storyTitle)}
         </p>
         <div className="relative overflow-hidden rounded-2xl bg-black shadow-2xl ring-1 ring-white/10">
           <canvas
