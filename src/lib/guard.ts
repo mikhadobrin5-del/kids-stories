@@ -14,6 +14,7 @@ export const LIMITS = {
   avatar: 10,
   scenes: 10,
   clip: 4,
+  film: 6, // 10-second shots for the studio cut of the whole movie (5 scenes + a retry)
   checkout: 30,
 } as const;
 

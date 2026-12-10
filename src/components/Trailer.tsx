@@ -2,11 +2,13 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-// A free "movie trailer" made in the browser from the preview frames: title card, the 5 scenes with
+// A "movie trailer" made in the browser from the preview frames: title card, the 5 scenes with
 // slow Ken Burns camera moves and captions, an end card, and a little generated soundtrack.
-// No AI credits: it's drawn on a <canvas>, and can be recorded to a video file with MediaRecorder.
+// Scenes that have an AI-animated clip play the clip instead of the still. With a clip for every
+// scene it becomes the studio cut of the movie (`film`), which ends with "The End".
+// It's drawn on a <canvas>, and can be recorded to a video file with MediaRecorder.
 
-export type TrailerFrame = { url: string; caption: string };
+export type TrailerFrame = { url: string; caption: string; clip?: string };
 
 type Props = {
   brand: string;
@@ -14,6 +16,7 @@ type Props = {
   childName: string;
   avatarUrl?: string;
   frames: TrailerFrame[];
+  film?: boolean;
   onClose: () => void;
 };
 
@@ -40,6 +43,44 @@ function loadImage(url: string): Promise<HTMLImageElement | null> {
   });
 }
 
+// Clips are downloaded whole before playing, so playback (and recording) never stalls on the network.
+// They're fetched with CORS and played from a blob URL, so the canvas stays exportable.
+async function loadClip(url: string): Promise<HTMLVideoElement | null> {
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  video.preload = "auto";
+  video.crossOrigin = "anonymous";
+  try {
+    const r = await fetch(url, { mode: "cors", signal: AbortSignal.timeout(90_000) });
+    if (!r.ok) throw new Error(`clip ${r.status}`);
+    video.src = URL.createObjectURL(await r.blob());
+  } catch {
+    video.src = url; // stream it instead
+  }
+  const ok = await new Promise<boolean>((resolve) => {
+    const timer = setTimeout(() => resolve(video.readyState >= 2), 30_000);
+    video.onloadeddata = () => {
+      clearTimeout(timer);
+      resolve(true);
+    };
+    video.onerror = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+  });
+  if (ok && Number.isFinite(video.duration) && video.duration > 1) return video;
+  releaseClip(video);
+  return null;
+}
+
+function releaseClip(video: HTMLVideoElement) {
+  video.pause();
+  if (video.src.startsWith("blob:")) URL.revokeObjectURL(video.src);
+  video.removeAttribute("src");
+  video.load();
+}
+
 // Deterministic star field so replays and recordings look the same.
 const STARS = Array.from({ length: 90 }, (_, i) => {
   const r = (n: number) => {
@@ -59,15 +100,15 @@ function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: numbe
   ctx.closePath();
 }
 
-/** Draw `img` covering the box, zoomed by `scale` and panned by `panX` in [-1, 1]. */
+/** Draw `img` (a picture or a video frame) covering the box, zoomed by `scale` and panned by `panX` in [-1, 1]. */
 function cover(
   ctx: CanvasRenderingContext2D,
-  img: HTMLImageElement,
+  img: HTMLImageElement | HTMLVideoElement,
   box: { x: number; y: number; w: number; h: number },
   scale = 1,
   panX = 0,
 ) {
-  const ir = img.width / img.height;
+  const ir = "videoWidth" in img ? img.videoWidth / img.videoHeight : img.width / img.height;
   const br = box.w / box.h;
   let dw: number, dh: number;
   if (ir > br) {
@@ -174,9 +215,22 @@ function pickMime(): string | undefined {
 
 type Rec = { state: "idle" | "recording" | "done" | "error"; file?: File; url?: string };
 
-export default function Trailer({ brand, storyTitle, childName, avatarUrl, frames, onClose }: Props) {
+type Assets = {
+  avatar: HTMLImageElement | null;
+  frames: (HTMLImageElement | null)[];
+  clips: (HTMLVideoElement | null)[];
+  family: string;
+  /** When each scene starts, how long it holds the screen (the crossfade comes on top), and when the end card starts. */
+  starts: number[];
+  durs: number[];
+  outroAt: number;
+};
+
+export default function Trailer({ brand, storyTitle, childName, avatarUrl, frames: initialFrames, film = false, onClose }: Props) {
+  // Snapshot the frames on open, so a clip finishing in the background doesn't restart the show.
+  const [frames] = useState(initialFrames);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const assets = useRef<{ avatar: HTMLImageElement | null; frames: (HTMLImageElement | null)[]; family: string } | null>(null);
+  const assets = useRef<Assets | null>(null);
   const clock = useRef({ offset: 0, start: 0, running: false });
   const raf = useRef(0);
   const audio = useRef<{ ctx: AudioContext; speaker: GainNode; recDest: MediaStreamAudioDestinationNode; music?: GainNode } | null>(null);
@@ -191,7 +245,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
   const [rec, setRec] = useState<Rec>({ state: "idle" });
   const [canRecord, setCanRecord] = useState(false);
 
-  const total = INTRO + frames.length * SCENE + OUTRO;
+  const [total, setTotal] = useState(INTRO + frames.length * SCENE + OUTRO);
   const host = typeof window === "undefined" ? "" : window.location.host;
 
   const draw = useCallback(
@@ -273,9 +327,13 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
 
       const scene = (alpha: number, u: number, i: number) => {
         const img = a.frames[i];
-        const p = clamp(u / (SCENE + FADE));
+        const clip = a.clips[i];
+        const p = clamp(u / (a.durs[i] + FADE));
         ctx.globalAlpha = alpha;
-        if (img) {
+        if (clip && clip.readyState >= 2) {
+          // The clip has its own camera move; just a gentle drift on top.
+          cover(ctx, clip, { x: 0, y: 0, w: W, h: H }, 1.01 + 0.03 * p);
+        } else if (img) {
           const zoomIn = i % 2 === 0;
           cover(ctx, img, { x: 0, y: 0, w: W, h: H }, zoomIn ? 1.04 + 0.12 * p : 1.16 - 0.12 * p, (zoomIn ? -1 : 1) * (p * 2 - 1) * 0.85);
         } else {
@@ -325,16 +383,27 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
           ctx.restore();
         }
         ctx.textAlign = "center";
-        ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
-        ctx.fillStyle = "rgba(255,255,255,0.75)";
-        ctx.font = `700 26px ${fam}`;
-        ctx.fillText("TO BE CONTINUED…", W / 2, 380);
-        ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
-        fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
-        gradientText(`${childName}'s full movie`, W / 2, 470);
+        if (film) {
+          ctx.globalAlpha = alpha * ease((u - 0.4) / 0.7);
+          fitFont(ctx, "The End", 700, 110, fam, W - 160);
+          gradientText("The End", W / 2, 440);
+          ctx.globalAlpha = alpha * ease((u - 1) / 0.6);
+          ctx.fillStyle = "#fff";
+          fitFont(ctx, `Starring ${childName}`, 600, 44, fam, W - 160);
+          ctx.fillText(`Starring ${childName}`, W / 2, 515);
+        } else {
+          ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
+          ctx.fillStyle = "rgba(255,255,255,0.75)";
+          ctx.font = `700 26px ${fam}`;
+          ctx.fillText("TO BE CONTINUED…", W / 2, 380);
+          ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
+          fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
+          gradientText(`${childName}'s full movie`, W / 2, 470);
+          ctx.fillStyle = "#fff";
+          ctx.font = `600 32px ${fam}`;
+          ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
+        }
         ctx.fillStyle = "#fff";
-        ctx.font = `600 32px ${fam}`;
-        ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
         ctx.globalAlpha = alpha * ease((u - 1.6) / 0.6) * 0.7;
         ctx.font = `600 24px ${fam}`;
         ctx.fillText(host ? `Make one for your little hero at ${host}` : brand, W / 2, 650);
@@ -344,11 +413,11 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       const segs: { start: number; dur: number; paint: (alpha: number, u: number) => void }[] = [
         { start: 0, dur: INTRO + FADE, paint: intro },
         ...frames.map((_, i) => ({
-          start: INTRO + i * SCENE,
-          dur: SCENE + FADE,
+          start: a.starts[i],
+          dur: a.durs[i] + FADE,
           paint: (al: number, u: number) => scene(al, u, i),
         })),
-        { start: INTRO + frames.length * SCENE, dur: OUTRO + 1, paint: outro },
+        { start: a.outroAt, dur: OUTRO + 1, paint: outro },
       ];
       let first = true;
       for (const s of segs) {
@@ -359,7 +428,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       }
       ctx.globalAlpha = 1;
     },
-    [brand, childName, frames, host, storyTitle],
+    [brand, childName, film, frames, host, storyTitle],
   );
 
   // Load the pictures and the brand font, then show the title card as the poster.
@@ -368,13 +437,22 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
     (async () => {
       const family =
         getComputedStyle(document.documentElement).getPropertyValue("--font-fredoka").trim() || "system-ui, sans-serif";
-      const [avatar, ...imgs] = await Promise.all([
+      const [avatar, imgs, clips] = await Promise.all([
         avatarUrl ? loadImage(avatarUrl) : Promise.resolve(null),
-        ...frames.map((f) => loadImage(f.url)),
+        Promise.all(frames.map((f) => loadImage(f.url))),
+        Promise.all(frames.map((f) => (f.clip ? loadClip(f.clip) : Promise.resolve(null)))),
       ]);
       await document.fonts?.load(`700 40px ${family}`).catch(() => undefined);
-      if (cancelled) return;
-      assets.current = { avatar, frames: imgs, family };
+      if (cancelled) {
+        clips.forEach((v) => v && releaseClip(v));
+        return;
+      }
+      // A clip holds the screen for its whole length; its last moment plays under the crossfade.
+      const durs = clips.map((v) => (v ? Math.min(v.duration, 12) - FADE : SCENE));
+      const starts = durs.map((_, i) => INTRO + durs.slice(0, i).reduce((x, y) => x + y, 0));
+      const outroAt = INTRO + durs.reduce((x, y) => x + y, 0);
+      assets.current = { avatar, frames: imgs, clips, family, starts, durs, outroAt };
+      setTotal(outroAt + OUTRO);
       const c = canvasRef.current;
       setCanRecord(!!pickMime() && !!c && typeof c.captureStream === "function");
       draw(INTRO - 0.6);
@@ -384,6 +462,25 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       cancelled = true;
     };
   }, [avatarUrl, draw, frames]);
+
+  // Keep each scene's clip in step with the movie clock: it plays while its scene is on screen.
+  const syncClips = useCallback((t: number, running: boolean) => {
+    const a = assets.current;
+    a?.clips.forEach((v, i) => {
+      if (!v) return;
+      const u = t - a.starts[i];
+      const on = u >= 0 && u < a.durs[i] + FADE;
+      const want = Math.min(Math.max(u, 0), v.duration - 0.05);
+      if (!on || !running) {
+        if (!v.paused) v.pause();
+        if (on && Math.abs(v.currentTime - want) > 0.05) v.currentTime = want;
+        else if (u < 0 && v.currentTime > 0) v.currentTime = 0;
+        return;
+      }
+      if (Math.abs(v.currentTime - want) > 0.3) v.currentTime = want;
+      if (v.paused && u < v.duration - 0.1) v.play().catch(() => undefined);
+    });
+  }, []);
 
   const stopLoop = useCallback(() => {
     cancelAnimationFrame(raf.current);
@@ -407,6 +504,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
     const tick = () => {
       const c = clock.current;
       const t = c.offset + (performance.now() - c.start) / 1000;
+      syncClips(Math.min(t, total - 0.001), t < total);
       draw(Math.min(t, total - 0.001));
       if (performance.now() - lastUi.current > 120) {
         lastUi.current = performance.now();
@@ -424,7 +522,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       raf.current = requestAnimationFrame(tick);
     };
     raf.current = requestAnimationFrame(tick);
-  }, [draw, stopLoop, total]);
+  }, [draw, stopLoop, syncClips, total]);
 
   const play = useCallback(
     (fromStart = false) => {
@@ -455,9 +553,10 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
     if (!c.running || recorder.current?.state === "recording") return;
     c.offset += (performance.now() - c.start) / 1000;
     stopLoop();
+    syncClips(c.offset, false);
     audio.current?.ctx.suspend().catch(() => undefined);
     setPlaying(false);
-  }, [stopLoop]);
+  }, [stopLoop, syncClips]);
 
   const toggleMute = () => {
     const next = !muted;
@@ -482,7 +581,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         const type = (mr.mimeType || mime).split(";")[0];
         const blob = new Blob(chunks, { type });
         const safe = childName.replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-|-$/g, "") || "hero";
-        const file = new File([blob], `${safe}-trailer.${type.includes("mp4") ? "mp4" : "webm"}`, { type });
+        const file = new File([blob], `${safe}-${film ? "movie" : "trailer"}.${type.includes("mp4") ? "mp4" : "webm"}`, { type });
         setRec({ state: blob.size > 0 ? "done" : "error", file, url: URL.createObjectURL(blob) });
       };
       recorder.current = mr;
@@ -504,10 +603,16 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
     }
   };
 
-  // Keyboard, scroll lock and cleanup.
+  // The parent may pass a new onClose on every render; don't tear the player down for that.
+  const closeRef = useRef(onClose);
+  useEffect(() => {
+    closeRef.current = onClose;
+  }, [onClose]);
+
+  // Keyboard, scroll lock and cleanup (on close only).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") closeRef.current();
     };
     const prev = document.body.style.overflow;
     document.body.style.overflow = "hidden";
@@ -518,8 +623,9 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
       cancelAnimationFrame(raf.current);
       if (recorder.current?.state === "recording") recorder.current.stop();
       audio.current?.ctx.close().catch(() => undefined);
+      assets.current?.clips.forEach((v) => v && releaseClip(v));
     };
-  }, [onClose]);
+  }, []);
 
   useEffect(() => () => void (rec.url && URL.revokeObjectURL(rec.url)), [rec.url]);
 
@@ -531,12 +637,12 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`${childName}'s trailer`}
+      aria-label={`${childName}'s ${film ? "movie" : "trailer"}`}
       className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-[#0d0826]/95 px-3 pt-[max(1rem,env(safe-area-inset-top))] pb-[max(1rem,env(safe-area-inset-bottom))] backdrop-blur"
     >
       <button
         onClick={onClose}
-        aria-label="Close trailer"
+        aria-label={film ? "Close movie" : "Close trailer"}
         className="absolute top-[max(0.75rem,env(safe-area-inset-top))] right-3 grid h-11 w-11 place-items-center rounded-full bg-white/10 text-2xl text-white hover:bg-white/20"
       >
         ×
@@ -561,7 +667,7 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
           {ready && !playing && !ended && (
             <button
               onClick={() => play(ended)}
-              aria-label={ended ? "Watch again" : "Play trailer"}
+              aria-label={ended ? "Watch again" : film ? "Play movie" : "Play trailer"}
               className="absolute inset-0 grid place-items-center bg-black/25 transition hover:bg-black/15"
             >
               <span className="grid h-20 w-20 place-items-center rounded-full bg-white/95 pl-1 text-3xl text-[#ff2e7e] shadow-2xl">
@@ -616,8 +722,10 @@ export default function Trailer({ brand, storyTitle, childName, avatarUrl, frame
         </p>
         <p className="mt-3 text-center text-xs text-white/50">
           {recording
-            ? "Keep this screen open while the trailer plays: it records in real time."
-            : "A free trailer made from the preview. The full movie is fully animated, narrated and scored."}
+            ? `Keep this screen open while the ${film ? "movie" : "trailer"} plays: it records in real time.`
+            : film
+              ? "Studio cut: every scene animated by our AI studio, with music."
+              : "A free trailer made from the preview. The full movie is fully animated, narrated and scored."}
         </p>
       </div>
     </div>

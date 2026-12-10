@@ -3,11 +3,19 @@ import { guard } from "@/lib/guard";
 import { isRef, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
-// Animates one preview frame into a 5-second clip: the "teaser" of the movie.
+// Animates one preview frame into a moving clip: a 5-second teaser, or a 10-second shot
+// (`long: true`) for the studio cut of the whole movie, which has its own, separate limit.
 export async function POST(request: Request) {
-  const refused = guard(request, "clip");
+  const body = (await request.json().catch(() => null)) as {
+    imageRef?: unknown;
+    story?: unknown;
+    scene?: unknown;
+    look?: unknown;
+    long?: unknown;
+  } | null;
+  const long = body?.long === true;
+  const refused = guard(request, long ? "film" : "clip");
   if (refused) return refused;
-  const body = (await request.json().catch(() => null)) as { imageRef?: unknown; story?: unknown; scene?: unknown; look?: unknown } | null;
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   const scene = story?.scenes.find((s) => s.key === body?.scene);
   if (!story || !scene) return Response.json({ error: "Unknown scene." }, { status: 400 });
@@ -15,7 +23,7 @@ export async function POST(request: Request) {
 
   try {
     const job = await falClient().queue.submit(VIDEO_MODEL, {
-      input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look)), image_url: await toUrl(body.imageRef), duration: "5" },
+      input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look)), image_url: await toUrl(body.imageRef), duration: long ? "10" : "5" },
     });
     return Response.json({ requestId: job.request_id });
   } catch (e) {
