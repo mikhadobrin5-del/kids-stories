@@ -2,7 +2,8 @@ import "server-only";
 import { fal } from "@fal-ai/client";
 
 // Model is configurable so we can swap providers without code changes.
-export const IMAGE_MODEL = process.env.FAL_IMAGE_MODEL || "fal-ai/nano-banana-2/edit";
+// Nano Banana 2.1 (Oct 2026): about $0.04 per 1K image, half of Nano Banana 2, and better at keeping a person's identity.
+export const IMAGE_MODEL = process.env.FAL_IMAGE_MODEL || "google/nano-banana-2.1/edit";
 
 let configured = false;
 export function falClient() {
@@ -57,7 +58,10 @@ export function ageLine(age: number | null): string {
   return `The child is ${ageLabel(age)} old and must look exactly ${ageLabel(age)} old, never older: keep ${body}. `;
 }
 
-const photosLabel = (n: number) => (n > 1 ? `These ${n} photos all show the same real child.` : "This photo shows a real child.");
+const photosLabel = (n: number) =>
+  n > 1
+    ? `These ${n} photos all show the same real child: take the face from the close-ups, and their height and build from any full-length photo.`
+    : "This photo shows a real child.";
 
 export function avatarPrompt(look: Look, photos: number, age: number | null = null): string {
   return (

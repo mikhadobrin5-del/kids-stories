@@ -2,6 +2,7 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { MAX_PHOTOS, type Photo, PhotoSlots, SLOTS, SMALL_PX } from "@/components/PhotoSlots";
 import Trailer, { type TrailerFrame } from "@/components/Trailer";
 import { BRAND, OFFERS, type OfferKey, formatUsd, perMovie } from "@/lib/offers";
 import { type Lang, type Story, personalize } from "@/lib/stories";
@@ -33,7 +34,6 @@ const LOOKS = [
   { key: "toon", icon: "🧸", title: "Animated", text: "3D cartoon-movie style" },
 ] as const;
 const STEP_TITLES = ["The hero", "The occasion", "Photos", "Your email"];
-const MAX_PHOTOS = 3;
 const MAX_TRIES = 3; // generations per draft (first + 2 more); the server also rate-limits
 const DRAFT_TTL = 7 * 24 * 3600 * 1000;
 
@@ -41,7 +41,6 @@ type Asset = { ref: string; url: string };
 type SceneState = Asset | null | false; // null = still painting, false = failed
 type Look = (typeof LOOKS)[number]["key"];
 type Clip = { state: "idle" | "working" | "done" | "failed"; url?: string; job?: string; error?: string };
-type Photo = { id: string; file: File; url: string };
 /** Studio: the narrator's recording of every scene (same order as the story's scenes). */
 type Narration = { lang: Lang; name: string; voice: string; urls: string[] };
 
@@ -202,7 +201,7 @@ export default function Wizard({ story }: { story: Story }) {
   const [narr, setNarr] = useState<{ lang: Lang; name: string; voice: string }>({ lang: "en", name: "", voice: VOICES[0] });
   const [studioBusy, setStudioBusy] = useState<"" | "voice" | "music" | "portrait">("");
   const [studioError, setStudioError] = useState("");
-  const [dragging, setDragging] = useState(false);
+  const [newPhotos, setNewPhotos] = useState(false);
   const [now, setNow] = useState(0);
   const run = useRef(0);
 
@@ -232,7 +231,7 @@ export default function Wizard({ story }: { story: Story }) {
     try {
       // 1. Upload the photos (once; refs are reused for retries).
       if (!dRef.current.photoRefs.length) {
-        const list = photosRef.current;
+        const list = [...photosRef.current].sort((a, b) => a.slot - b.slot);
         if (!list.length) {
           update({ phase: "form", step: 3 });
           setFormError("Please add the photos again (they aren't kept when the page reloads).");
@@ -416,53 +415,44 @@ export default function Wizard({ story }: { story: Story }) {
     scrollTop();
   }
 
-  // Several photos at once: picked together in the file dialog, or dragged onto the photo area.
-  function addPhotos(list: File[]) {
+  // Photos fill the guided slots: the tapped one first, then the free ones in order.
+  // Several can be picked at once in the file dialog, or dragged onto the slots.
+  function addPhotos(list: File[], slot?: number) {
     const files = list.filter(isImage);
-    const room = MAX_PHOTOS - photosRef.current.length;
+    const taken = new Set(photosRef.current.map((p) => p.slot));
+    const free = SLOTS.map((_, i) => i).filter((i) => !taken.has(i));
+    const order = slot !== undefined && free.includes(slot) ? [slot, ...free.filter((i) => i !== slot)] : free;
     setFormError(
       list.length && !files.length
         ? "Please choose JPG, PNG or WebP photos."
-        : room <= 0
+        : !order.length
           ? `You already have ${MAX_PHOTOS} photos. Remove one to add another.`
-          : files.length > room
-            ? `Added the first ${room} photo${room > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.`
+          : files.length > order.length
+            ? `Added the first ${order.length} photo${order.length > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.`
             : "",
     );
-    const added = files.slice(0, Math.max(0, room)).map((file) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file) }));
+    const added: Photo[] = files
+      .slice(0, order.length)
+      .map((file, k) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file), slot: order[k] }));
     if (!added.length) return;
     setPhotoList([...photosRef.current, ...added]);
-    update({ photoRefs: [] }); // a new set of photos gets uploaded fresh
+    if (dRef.current.phase === "form") update({ photoRefs: [] }); // a new set of photos gets uploaded fresh
+    // Flag photos with too little detail for a good likeness. It's a hint, not a block.
+    for (const p of added)
+      void decode(p.file)
+        .then((img) => {
+          const small = Math.min(img.width, img.height) < SMALL_PX;
+          if ("close" in img && typeof img.close === "function") img.close();
+          if (small) setPhotoList(photosRef.current.map((x) => (x.id === p.id ? { ...x, small } : x)));
+        })
+        .catch(() => {});
   }
-
-  function pickPhotos(e: React.ChangeEvent<HTMLInputElement>) {
-    const files = Array.from(e.target.files ?? []);
-    e.target.value = "";
-    addPhotos(files);
-  }
-
-  const dropZone = {
-    onDragOver: (e: React.DragEvent) => {
-      if (!e.dataTransfer.types.includes("Files")) return;
-      e.preventDefault();
-      e.dataTransfer.dropEffect = "copy";
-      setDragging(true);
-    },
-    onDragLeave: (e: React.DragEvent) => {
-      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) setDragging(false);
-    },
-    onDrop: (e: React.DragEvent) => {
-      e.preventDefault();
-      setDragging(false);
-      addPhotos(Array.from(e.dataTransfer.files));
-    },
-  };
 
   function removePhoto(id: string) {
     const p = photosRef.current.find((x) => x.id === id);
     if (p) URL.revokeObjectURL(p.url);
     setPhotoList(photosRef.current.filter((x) => x.id !== id));
-    update({ photoRefs: [] });
+    if (dRef.current.phase === "form") update({ photoRefs: [] });
   }
 
   function retry() {
@@ -564,7 +554,27 @@ export default function Wizard({ story }: { story: Story }) {
     }
   }
 
-  // Studio: 4 portrait variants at once ($0.32) to pick the one most like the child.
+  // Studio: swap in a new set of photos, then paint 4 fresh portraits from them.
+  async function swapPhotos() {
+    const list = [...photosRef.current].sort((a, b) => a.slot - b.slot);
+    if (!list.length) return;
+    setStudioBusy("portrait");
+    setStudioError("");
+    try {
+      const refs = await Promise.all(list.map((p) => uploadPhoto(p.file)));
+      update({ photoRefs: refs, portraits: [], portraitJobs: [] });
+      list.forEach((p) => URL.revokeObjectURL(p.url));
+      setPhotoList([]);
+      setNewPhotos(false);
+    } catch (e) {
+      setStudioError(e instanceof Error ? e.message : "Upload failed.");
+      setStudioBusy("");
+      return;
+    }
+    await makePortraits();
+  }
+
+  // Studio: 4 portrait variants at once ($0.16) to pick the one most like the child.
   async function makePortraits() {
     const c = dRef.current;
     setStudioBusy("portrait");
@@ -889,6 +899,27 @@ export default function Wizard({ story }: { story: Story }) {
             </div>
             <div className="mt-5 grid gap-3 rounded-2xl bg-black/[0.03] p-4">
               <div className="flex flex-wrap items-center gap-3">
+                <span className="font-bold">📷 Photos</span>
+                <span className="text-sm text-muted">{d.photoRefs.length} in use</span>
+                <button
+                  type="button"
+                  onClick={() => setNewPhotos((v) => !v)}
+                  disabled={!!studioBusy}
+                  className="text-sm font-bold text-accent underline disabled:opacity-40"
+                >
+                  {newPhotos ? "Cancel" : "Use new photos"}
+                </button>
+              </div>
+              {newPhotos && (
+                <div className="space-y-3 rounded-2xl bg-white p-3">
+                  <PhotoSlots photos={photos} name={childName} onAdd={addPhotos} onRemove={removePhoto} />
+                  {formError && <p className="text-sm font-bold text-red-700">{formError}</p>}
+                  <button onClick={swapPhotos} disabled={!!studioBusy || !photos.length} className="btn btn-primary w-full">
+                    {studioBusy === "portrait" ? "Uploading and painting…" : "Use these photos · paint 4 portraits ($0.16)"}
+                  </button>
+                </div>
+              )}
+              <div className="flex flex-wrap items-center gap-3">
                 <span className="font-bold">🧒 Age</span>
                 <select
                   value={d.age ?? ""}
@@ -904,7 +935,7 @@ export default function Wizard({ story }: { story: Story }) {
                   ))}
                 </select>
                 <button onClick={makePortraits} disabled={!!studioBusy || !d.photoRefs.length} className="btn btn-ghost">
-                  {studioBusy === "portrait" ? "Painting 4 portraits…" : "New portrait · 4 variants ($0.32)"}
+                  {studioBusy === "portrait" ? "Painting 4 portraits…" : "New portrait · 4 variants ($0.16)"}
                 </button>
               </div>
               {d.portraits.length > 0 && (
@@ -917,7 +948,7 @@ export default function Wizard({ story }: { story: Story }) {
                       disabled={d.scenes.some((x) => x === null)}
                       className="text-sm font-bold text-accent underline disabled:opacity-40"
                     >
-                      🎨 Repaint all {story.scenes.length} scenes (${(story.scenes.length * 0.08).toFixed(2)})
+                      🎨 Repaint all {story.scenes.length} scenes (${(story.scenes.length * 0.04).toFixed(2)})
                     </button>
                   </div>
                   <div className="mt-2 grid grid-cols-4 gap-2">
@@ -1002,7 +1033,7 @@ export default function Wizard({ story }: { story: Story }) {
               })}
             </div>
             <p className="mt-2 text-center text-xs text-muted">
-              Repaint a picture $0.08 · animate 10 s $0.42. Check the pictures first, then animate only the good ones.
+              Repaint a picture $0.04 · animate 10 s $0.42. Check the pictures first, then animate only the good ones.
             </p>
             {shotsBusy && (
               <p className="mt-3 text-center font-bold text-muted">
@@ -1242,59 +1273,16 @@ export default function Wizard({ story }: { story: Story }) {
           <div>
             <h2 className="font-display text-2xl font-bold sm:text-3xl">Add photos of {childName}</h2>
             <p className="mt-1 text-muted">
-              1 photo works. <strong className="text-foreground">2–3 different photos = the best likeness.</strong> Select
-              several at once<span className="hidden sm:inline">, or drag them here</span>.
+              Good photos make a movie that really looks like {childName}. Fill the slots, or select several photos at
+              once<span className="hidden sm:inline">, or drag them here</span>.
             </p>
           </div>
-          <div
-            {...dropZone}
-            className={`grid grid-cols-3 gap-3 rounded-2xl transition ${dragging ? "bg-orange-50 ring-4 ring-accent/40 ring-offset-4" : ""}`}
-          >
-            {photos.map((p, i) => (
-              <div key={p.id} className="relative aspect-square animate-pop overflow-hidden rounded-2xl shadow-md ring-2 ring-white">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={p.url} alt={`Photo ${i + 1}`} className="h-full w-full object-cover" />
-                <button
-                  type="button"
-                  onClick={() => removePhoto(p.id)}
-                  aria-label={`Remove photo ${i + 1}`}
-                  className="absolute top-1.5 right-1.5 grid h-8 w-8 place-items-center rounded-full bg-black/60 text-lg text-white"
-                >
-                  ×
-                </button>
-                {i === 0 && (
-                  <span className="absolute bottom-1.5 left-1.5 rounded-full bg-white/90 px-2 py-0.5 text-xs font-extrabold">Main</span>
-                )}
-              </div>
-            ))}
-            {photos.length < MAX_PHOTOS && (
-              <label
-                className={`flex cursor-pointer flex-col items-center justify-center gap-1 rounded-2xl border-2 border-dashed border-accent/40 bg-orange-50/60 text-center text-accent transition hover:bg-orange-50 ${
-                  photos.length ? "aspect-square" : "col-span-3 py-8"
-                }`}
-              >
-                <span className="text-3xl leading-none">＋</span>
-                <span className="px-1 text-xs font-extrabold sm:text-sm">{photos.length ? "Add more" : "Add photos"}</span>
-                <span className="px-1 text-[11px] font-bold text-accent/70 sm:text-xs">
-                  {photos.length ? `up to ${MAX_PHOTOS - photos.length} more` : `Select up to ${MAX_PHOTOS} at once`}
-                  {!photos.length && <span className="hidden sm:inline"> · or drop them here</span>}
-                </span>
-                <input type="file" accept="image/jpeg,image/png,image/webp" multiple className="sr-only" onChange={pickPhotos} />
-              </label>
-            )}
-          </div>
+          <PhotoSlots photos={photos} name={childName} onAdd={addPhotos} onRemove={removePhoto} />
           {!photos.length && d.photoRefs.length > 0 && (
             <p className="rounded-2xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">
               ✓ {d.photoRefs.length} photo{d.photoRefs.length > 1 ? "s" : ""} already uploaded. Add new ones to replace them.
             </p>
           )}
-          <ul className="grid gap-x-4 gap-y-1 rounded-2xl bg-black/[0.03] p-4 text-sm sm:grid-cols-2">
-            <li>✅ Face clearly visible, looking at the camera</li>
-            <li>✅ Good daylight, recent photo</li>
-            <li>✅ Different angles or smiles help</li>
-            <li>🚫 No sunglasses, hats or filters</li>
-            <li>🚫 Only {childName} in the picture</li>
-          </ul>
 
           <div>
             <p className="mb-2 font-bold">How should {childName} look in the movie?</p>

@@ -3,7 +3,7 @@ import { guard } from "@/lib/guard";
 import { readPhotoRefs, toUrl } from "@/lib/storage";
 
 // Step 1 of the preview: turn the photo(s) into the hero portrait. Returns queue job ids to poll.
-// The studio asks for several variants at once (`count`, up to 4, $0.08 each) to pick the most alike.
+// The studio asks for several variants at once (`count`, up to 4, about $0.04 each) to pick the most alike.
 export async function POST(request: Request) {
   const body = (await request.json().catch(() => null)) as {
     photoRefs?: unknown;
@@ -16,7 +16,7 @@ export async function POST(request: Request) {
   const refused = guard(request, count > 1 ? "portraits" : "avatar");
   if (refused) return refused;
   const refs = readPhotoRefs(body);
-  if (!refs) return Response.json({ error: "Please add 1 to 3 photos." }, { status: 400 });
+  if (!refs) return Response.json({ error: "Please add 1 to 4 photos." }, { status: 400 });
   const look = parseLook(body?.look);
   const age = parseAge(body?.age);
 
