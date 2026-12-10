@@ -50,6 +50,8 @@ export const STORIES: Story[] = [
         "Warm, magical Christmas orchestral underscore for a children's bedtime movie. Gentle celesta, glockenspiel and sleigh bells, soft strings and light pizzicato. " +
         "Starts quiet and wondrous, grows into a joyful soaring flight theme in the middle, then becomes cosy and tender for the ending. " +
         "Instrumental only, no vocals, an original melody (no well-known carols), soft enough to sit under a narrator.",
+      // Composed 2026-12-10 (ElevenLabs Music v2.5, 90 s). Copy into our bucket once B2 is configured.
+      url: "https://v3b.fal.media/files/b/0ab5d116/mhhKV9zCU2Cji0W0NQ_B2_music_generated.mp3",
     },
     scenes: [
       {
