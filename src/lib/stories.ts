@@ -19,6 +19,8 @@ export type Story = {
   theme: string;
   /** Small decorative emoji scattered on the cover. */
   sparkles: string[];
+  /** The hero's costume in every scene, so clothes from the photos never leak into the movie. */
+  outfit: string;
   scenes: Scene[];
 };
 
@@ -31,11 +33,13 @@ export const STORIES: Story[] = [
     cover: "🚀",
     theme: "from-indigo-600 via-violet-600 to-fuchsia-500",
     sparkles: ["⭐", "🪐", "✨", "🌙"],
+    outfit:
+      "a small white-and-orange child's spacesuit with colourful mission patches; outside the rocket in open space they also wear a clear round bubble helmet that keeps the whole face visible",
     scenes: [
       {
         key: "launch",
         prompt:
-          "the child in a small white-and-orange spacesuit stands on a launch pad at sunset, waving, a friendly round rocket behind them",
+          "the child stands on a launch pad at sunset, waving, a friendly round rocket behind them",
         caption: "{name} has been chosen for a very special mission: to find a little star that fell out of the sky.",
       },
       {
@@ -72,6 +76,8 @@ export const STORIES: Story[] = [
     cover: "🐠",
     theme: "from-sky-500 via-cyan-500 to-teal-400",
     sparkles: ["🫧", "🐚", "🐙", "✨"],
+    outfit:
+      "a turquoise child's swimsuit with a little yellow life vest on the beach; underwater a turquoise wetsuit and a clear round bubble helmet that keeps the whole face visible",
     scenes: [
       {
         key: "beach",
@@ -82,7 +88,7 @@ export const STORIES: Story[] = [
       {
         key: "dive",
         prompt:
-          "the child in a small diving mask swims underwater beside the sea turtle, sunbeams through clear blue water, bubbles",
+          "the child swims underwater beside the sea turtle, sunbeams through clear blue water, bubbles",
         caption: "Holding on to the turtle's shell, {name} dives deep into the blue ocean.",
       },
       {
@@ -113,11 +119,12 @@ export const STORIES: Story[] = [
     cover: "🦕",
     theme: "from-lime-500 via-emerald-500 to-amber-400",
     sparkles: ["🌿", "🦖", "🌋", "✨"],
+    outfit: "a khaki explorer shirt and shorts, a small explorer hat and a little green backpack",
     scenes: [
       {
         key: "map",
         prompt:
-          "the child in a small explorer hat unrolls an old glowing map in a sunny garden, a doorway of light opening behind them",
+          "the child unrolls an old glowing map in a sunny garden, a doorway of light opening behind them",
         caption: "{name} finds a magic map that leads to a secret valley from long, long ago.",
       },
       {

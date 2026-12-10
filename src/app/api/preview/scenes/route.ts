@@ -28,7 +28,7 @@ export async function POST(request: Request) {
       story.scenes.map(async (scene) => {
         const job = await fal.queue.submit(IMAGE_MODEL, {
           input: {
-            prompt: scenePrompt(scene.prompt, look, photoUrls.length),
+            prompt: scenePrompt(scene.prompt, story.outfit, look, photoUrls.length),
             image_urls: [avatarUrl, ...photoUrls],
             aspect_ratio: "21:9",
             num_images: 1,
