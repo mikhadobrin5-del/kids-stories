@@ -638,6 +638,7 @@ export default function Wizard({ story }: { story: Story }) {
     const shotsDone = d.shots.filter((x) => x.state === "done").length;
     const shotsBusy = d.shots.some((x) => x.state === "working");
     const showStudio = studio || d.shots.some((x) => x.state !== "idle");
+    const shotsFailed = d.shots.filter((x) => x.state === "failed");
     return (
       <div className="mt-6 space-y-6 pb-24 sm:pb-0">
         {notice && <p className="animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
@@ -778,6 +779,11 @@ export default function Wizard({ story }: { story: Story }) {
             {shotsBusy && (
               <p className="mt-3 text-center font-bold text-muted">
                 Animating… {shotsDone}/{painted} ready. Each shot takes 2–6 minutes, all at the same time.
+              </p>
+            )}
+            {!shotsBusy && shotsFailed.length > 0 && (
+              <p className="mt-3 rounded-2xl bg-amber-50 p-3 text-center text-sm font-bold text-amber-900">
+                {shotsFailed.length} of {painted} shots didn&apos;t work: {shotsFailed[0].error ?? "the studio had a hiccup"}
               </p>
             )}
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
