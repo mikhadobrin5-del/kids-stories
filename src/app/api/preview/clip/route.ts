@@ -1,4 +1,4 @@
-import { VIDEO_MODEL, clipPrompt, falClient, parseLook } from "@/lib/ai";
+import { VIDEO_MODEL, clipPrompt, falClient, parseAge, parseLook } from "@/lib/ai";
 import { guard } from "@/lib/guard";
 import { isRef, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
@@ -12,6 +12,7 @@ export async function POST(request: Request) {
     scene?: unknown;
     look?: unknown;
     long?: unknown;
+    age?: unknown;
   } | null;
   const long = body?.long === true;
   const refused = guard(request, long ? "film" : "clip");
@@ -23,7 +24,7 @@ export async function POST(request: Request) {
 
   try {
     const job = await falClient().queue.submit(VIDEO_MODEL, {
-      input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look)), image_url: await toUrl(body.imageRef), duration: long ? "10" : "5" },
+      input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look), parseAge(body?.age)), image_url: await toUrl(body.imageRef), duration: long ? "10" : "5" },
     });
     return Response.json({ requestId: job.request_id });
   } catch (e) {
