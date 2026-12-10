@@ -131,9 +131,6 @@ export default function Home() {
                     {e}
                   </span>
                 ))}
-                <span className="absolute top-3 left-3 rounded-full bg-white/90 px-2.5 py-1 text-xs font-extrabold">
-                  Ages {s.ages}
-                </span>
               </div>
               <div className="p-5">
                 <h3 className="font-display text-xl font-bold">{s.title}</h3>

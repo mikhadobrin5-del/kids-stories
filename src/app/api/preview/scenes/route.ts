@@ -1,34 +1,40 @@
-import { IMAGE_MODEL, falClient, parseLook, scenePrompt } from "@/lib/ai";
+import { IMAGE_MODEL, falClient, parseAge, parseLook, scenePrompt } from "@/lib/ai";
 import { guard } from "@/lib/guard";
 import { isRef, readPhotoRefs, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
-// Step 2 of the preview: put the hero into the story's 5 key scenes (in parallel).
+// Step 2 of the preview: put the hero into the story's key scenes (in parallel).
 // Each scene gets the approved portrait AND the real photos, so the face stays the child's own.
+// `only` repaints just the named scenes (the studio's "Repaint" button), on its own limit.
 export async function POST(request: Request) {
-  const refused = guard(request, "scenes");
-  if (refused) return refused;
   const body = (await request.json().catch(() => null)) as {
     avatarRef?: unknown;
     photoRefs?: unknown;
     story?: unknown;
     look?: unknown;
+    age?: unknown;
+    only?: unknown;
   } | null;
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
+  const only = Array.isArray(body?.only) ? story.scenes.filter((s) => (body.only as unknown[]).includes(s.key)) : null;
+  if (only && !only.length) return Response.json({ error: "Unknown scene." }, { status: 400 });
+  const refused = guard(request, only && only.length === 1 ? "repaint" : "scenes");
+  if (refused) return refused;
   if (!isRef(body?.avatarRef)) return Response.json({ error: "Invalid character image." }, { status: 400 });
   const photos = Array.isArray(body?.photoRefs) ? readPhotoRefs(body) : [];
   if (photos === null) return Response.json({ error: "Invalid photos." }, { status: 400 });
   const look = parseLook(body?.look);
+  const age = parseAge(body?.age);
 
   try {
     const [avatarUrl, ...photoUrls] = await Promise.all([body.avatarRef, ...photos].map((r) => toUrl(r)));
     const fal = falClient();
     const jobs = await Promise.all(
-      story.scenes.map(async (scene) => {
+      (only ?? story.scenes).map(async (scene) => {
         const job = await fal.queue.submit(IMAGE_MODEL, {
           input: {
-            prompt: scenePrompt(scene.prompt, story.outfit, look, photoUrls.length),
+            prompt: scenePrompt(scene.prompt, story.outfit, look, photoUrls.length, age),
             image_urls: [avatarUrl, ...photoUrls],
             aspect_ratio: "21:9",
             num_images: 1,

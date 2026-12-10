@@ -2,7 +2,8 @@ import "server-only";
 import { fal } from "@fal-ai/client";
 
 // Model is configurable so we can swap providers without code changes.
-export const IMAGE_MODEL = process.env.FAL_IMAGE_MODEL || "fal-ai/nano-banana-2/edit";
+// Nano Banana 2.1 (Oct 2026): about $0.04 per 1K image, half of Nano Banana 2, and better at keeping a person's identity.
+export const IMAGE_MODEL = process.env.FAL_IMAGE_MODEL || "google/nano-banana-2.1/edit";
 
 let configured = false;
 export function falClient() {
@@ -36,17 +37,41 @@ const STYLE: Record<Look, string> = {
 
 const CLEAN = "Family-friendly. No text, no logos, no watermarks, no other people unless described.";
 
-const photosLabel = (n: number) => (n > 1 ? `These ${n} photos all show the same real child.` : "This photo shows a real child.");
+/** The child's age in years, in half-year steps (0.5 = under one). Anything else counts as unknown. */
+export function parseAge(v: unknown): number | null {
+  const n = typeof v === "number" ? v : typeof v === "string" && v.trim() ? Number(v) : NaN;
+  return Number.isFinite(n) && n >= 0.5 && n <= 14 ? Math.round(n * 2) / 2 : null;
+}
 
-export function avatarPrompt(look: Look, photos: number): string {
+const ageLabel = (age: number) => (age < 1 ? "under one year" : `${Math.floor(age)}${age % 1 ? " and a half" : ""} year${age === 1 ? "" : "s"}`);
+
+// Without an age, models drift to a generic 4-5-year-old, especially in scenes where the child does
+// something. Spelling out the age and toddler proportions keeps little ones little.
+export function ageLine(age: number | null): string {
+  if (age === null) return "";
+  const body =
+    age < 1
+      ? "baby proportions: a big round head, chubby cheeks, tiny hands, baby-sized body"
+      : age < 4
+        ? "toddler proportions: a large head for the body, short arms and legs, chubby cheeks, a small nose, baby teeth, toddler height"
+        : "the height and proportions of a child of exactly this age";
+  return `The child is ${ageLabel(age)} old and must look exactly ${ageLabel(age)} old, never older: keep ${body}. `;
+}
+
+const photosLabel = (n: number) =>
+  n > 1
+    ? `These ${n} photos all show the same real child: take the face from the close-ups, and their height and build from any full-length photo.`
+    : "This photo shows a real child.";
+
+export function avatarPrompt(look: Look, photos: number, age: number | null = null): string {
   return (
     `${photosLabel(photos)} Create the hero portrait for their personalized movie: full body, standing, relaxed natural smile, ` +
     "a simple colourful everyday outfit, plain soft light background. " +
-    `${IDENTITY} ${STYLE[look]} ${CLEAN}`
+    `${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
 }
 
-export function scenePrompt(scene: string, outfit: string, look: Look, photos: number): string {
+export function scenePrompt(scene: string, outfit: string, look: Look, photos: number, age: number | null = null): string {
   const real = photos > 1 ? `Images 2 to ${photos + 1} are real photos` : "Image 2 is a real photo";
   return (
     "Image 1 is the hero's approved movie portrait (use it for the face, hair and overall look, but NOT for the clothes). " +
@@ -54,7 +79,7 @@ export function scenePrompt(scene: string, outfit: string, look: Look, photos: n
     `Render one wide cinematic frame from their movie: ${scene}. ` +
     `In this movie the hero always wears ${outfit}. Do not reuse the clothes from the portrait or the photos. ` +
     "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
-    `${IDENTITY} ${STYLE[look]} ${CLEAN}`
+    `${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
 }
 
@@ -88,10 +113,11 @@ export function isFalUrl(url: unknown): url is string {
 // Image-to-video for the short animated clip (5 s). Also swappable via env.
 export const VIDEO_MODEL = process.env.FAL_VIDEO_MODEL || "fal-ai/kling-video/v2.5-turbo/standard/image-to-video";
 
-export function clipPrompt(scene: string, look: Look = "real"): string {
+export function clipPrompt(scene: string, look: Look = "real", age: number | null = null): string {
   return (
     `Gentle cinematic camera push-in. ${scene}. The hero moves naturally, smiles and looks around with wonder; ` +
     "soft ambient motion in the background. Keep the hero's face exactly the same throughout. " +
+    (age !== null ? `The hero is ${ageLabel(age)} old: keep their age, size and proportions; they must not grow older. ` : "") +
     (look === "real" ? "Live-action family film look." : "3D animated family film look.")
   );
 }

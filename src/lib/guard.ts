@@ -12,9 +12,11 @@ const HOUR = 60 * 60 * 1000;
 export const LIMITS = {
   upload: 20,
   avatar: 10,
+  portraits: 6, // studio: 4 portrait variants per call
+  repaint: 30, // studio: repaint one scene
   scenes: 10,
   clip: 4,
-  film: 8, // 10-second shots for the studio cut of the whole movie (5–6 scenes + a retry)
+  film: 16, // 10-second shots for the studio cut (6 scenes, plus re-animating the ones that drift)
   voice: 12, // narration for a studio cut (one call narrates every scene)
   music: 3, // composing a story's soundtrack (done once per story, then pinned in stories.ts)
   checkout: 30,

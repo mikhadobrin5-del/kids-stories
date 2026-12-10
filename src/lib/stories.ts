@@ -19,7 +19,6 @@ export type Story = {
   slug: string;
   title: string;
   tagline: string;
-  ages: string;
   cover: string; // emoji placeholder until real cover art exists
   /** Tailwind gradient classes for the story's cover art. */
   theme: string;
@@ -39,7 +38,6 @@ export const STORIES: Story[] = [
     title: "Santa's Secret Helper",
     titleRu: "Секретный помощник Санты",
     tagline: "A sleigh ride, a broken toy machine, and the most magical Christmas Eve.",
-    ages: "2–8",
     cover: "🎅",
     theme: "from-red-600 via-rose-600 to-emerald-600",
     sparkles: ["❄️", "🎄", "⭐", "🎁"],
@@ -102,7 +100,6 @@ export const STORIES: Story[] = [
     slug: "space-explorer",
     title: "The Space Explorer",
     tagline: "A rocket, a lost little star, and a trip across the galaxy.",
-    ages: "3–10",
     cover: "🚀",
     theme: "from-indigo-600 via-violet-600 to-fuchsia-500",
     sparkles: ["⭐", "🪐", "✨", "🌙"],
@@ -145,7 +142,6 @@ export const STORIES: Story[] = [
     slug: "ocean-quest",
     title: "The Ocean Quest",
     tagline: "A dive to the bottom of the sea to save a coral city.",
-    ages: "3–10",
     cover: "🐠",
     theme: "from-sky-500 via-cyan-500 to-teal-400",
     sparkles: ["🫧", "🐚", "🐙", "✨"],
@@ -188,7 +184,6 @@ export const STORIES: Story[] = [
     slug: "dino-valley",
     title: "The Dino Valley Picnic",
     tagline: "A magic map, a hidden valley, and a dinosaur who needs a friend.",
-    ages: "2–8",
     cover: "🦕",
     theme: "from-lime-500 via-emerald-500 to-amber-400",
     sparkles: ["🌿", "🦖", "🌋", "✨"],
