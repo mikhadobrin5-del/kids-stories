@@ -1,5 +1,7 @@
-// Story templates. Each story has 5 preview scenes; {name} is replaced with the child's name.
+// Story templates. Each story has 5–6 preview scenes; {name} is replaced with the child's name.
 // The same scenes are the backbone of the full movie (each scene expands into several shots).
+// A template is made once and reused for every child: the script, the narration text and the
+// music track are shared; only the pictures, the animated shots and the narrated name are per child.
 
 export type Scene = {
   key: string;
@@ -7,7 +9,11 @@ export type Scene = {
   prompt: string;
   /** Caption shown under the frame and read by the narrator. */
   caption: string;
+  /** The same line in Russian, for family cuts narrated in Russian (written for a boy for now). */
+  ru?: string;
 };
+
+export type Lang = "en" | "ru";
 
 export type Story = {
   slug: string;
@@ -22,9 +28,76 @@ export type Story = {
   /** The hero's costume in every scene, so clothes from the photos never leak into the movie. */
   outfit: string;
   scenes: Scene[];
+  titleRu?: string;
+  /** The story's soundtrack: composed once from `prompt`, then pinned as `url` and reused for every child. */
+  music?: { prompt: string; url?: string };
 };
 
 export const STORIES: Story[] = [
+  {
+    slug: "christmas-helper",
+    title: "Santa's Secret Helper",
+    titleRu: "Секретный помощник Санты",
+    tagline: "A sleigh ride, a broken toy machine, and the most magical Christmas Eve.",
+    ages: "2–8",
+    cover: "🎅",
+    theme: "from-red-600 via-rose-600 to-emerald-600",
+    sparkles: ["❄️", "🎄", "⭐", "🎁"],
+    outfit:
+      "cosy red-and-white striped Christmas pyjamas and fluffy slippers indoors; outdoors and in the sleigh a warm red winter coat with white trim, a knitted green scarf, mittens and a red bobble hat",
+    music: {
+      prompt:
+        "Warm, magical Christmas orchestral underscore for a children's bedtime movie. Gentle celesta, glockenspiel and sleigh bells, soft strings and light pizzicato. " +
+        "Starts quiet and wondrous, grows into a joyful soaring flight theme in the middle, then becomes cosy and tender for the ending. " +
+        "Instrumental only, no vocals, an original melody (no well-known carols), soft enough to sit under a narrator.",
+      // Composed 2026-12-10 (ElevenLabs Music v2.5, 90 s). Copy into our bucket once B2 is configured.
+      url: "https://v3b.fal.media/files/b/0ab5d116/mhhKV9zCU2Cji0W0NQ_B2_music_generated.mp3",
+    },
+    scenes: [
+      {
+        key: "window",
+        prompt:
+          "on Christmas Eve at night the child kneels on a cushioned window seat in a warm living room with a decorated Christmas tree, looking out at falling snow, a golden sparkle glowing in the dark sky",
+        caption: "On Christmas Eve, when the whole town was fast asleep, {name} saw a golden light sparkle in the snowy sky.",
+        ru: "В канун Рождества, когда весь город уже спал, {name} увидел, как в снежном небе сверкнул золотой огонёк.",
+      },
+      {
+        key: "sleigh",
+        prompt:
+          "the child stands in a snowy front yard at night next to Santa Claus, a kind old man with a white beard in a red suit, beside a wooden sleigh with reindeer; Santa bends down, smiling, and offers the child his hand",
+        caption: "It was Santa's sleigh! \"I need a brave helper tonight,\" Santa whispered. \"Will you come with me, {name}?\"",
+        ru: "Это были сани Санты! «Мне нужен смелый помощник», — прошептал Санта. «Полетишь со мной, {name}?»",
+      },
+      {
+        key: "flight",
+        prompt:
+          "the child sits next to Santa Claus in a flying sleigh high above a snowy moonlit village, reindeer pulling the sleigh across a huge full moon, the child laughing with both arms up",
+        caption: "Up, up they flew, over sleeping rooftops and frosty pine trees, all the way to the North Pole.",
+        ru: "Всё выше и выше летели они: над спящими крышами и заснеженными ёлками, до самого Северного полюса.",
+      },
+      {
+        key: "workshop",
+        prompt:
+          "the child in a cosy wooden toy workshop full of friendly elves, ribbons and toys, turning a big golden key on a colourful toy-making machine that sparkles back to life while the elves cheer",
+        caption: "But in the workshop, the big toy machine had stopped! {name} turned the golden key, and it began to hum again.",
+        ru: "Но в мастерской сломалась большая машина игрушек! {name} повернул золотой ключ, и она снова весело загудела.",
+      },
+      {
+        key: "presents",
+        prompt:
+          "the child tiptoes through a dark cosy living room lit by Christmas tree lights, gently placing a wrapped present with a big red bow under the tree, one finger on their lips",
+        caption: "All night long they delivered presents, and {name} placed the very last gift under the very last tree.",
+        ru: "Всю ночь они развозили подарки, и последний подарок под последнюю ёлку положил {name}.",
+      },
+      {
+        key: "morning",
+        prompt:
+          "Christmas morning: the child sits under their own decorated Christmas tree in warm golden sunlight, holding a small golden bell and a handwritten note, overjoyed",
+        caption: "In the morning, under the tree, {name} found a little golden bell and a note: \"Thank you, my secret helper. Love, Santa.\"",
+        ru: "А утром под ёлкой {name} нашёл золотой колокольчик и записку: «Спасибо, мой секретный помощник! Твой Санта».",
+      },
+    ],
+  },
   {
     slug: "space-explorer",
     title: "The Space Explorer",

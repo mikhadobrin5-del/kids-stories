@@ -74,7 +74,7 @@ export default function Home() {
 
           {/* Poster stack */}
           <div className="relative mx-auto h-[330px] w-full max-w-[420px] sm:h-[400px]" aria-hidden>
-            {STORIES.map((s, i) => {
+            {[STORIES[1], STORIES[2], STORIES[0]].map((s, i) => {
               const pos = [
                 "left-0 top-6 -rotate-6 [--r:-6deg]",
                 "right-0 top-0 rotate-6 [--r:6deg]",
@@ -113,7 +113,7 @@ export default function Home() {
       <section id="stories" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-12">
         <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">Which world will they star in?</h2>
         <p className="mt-2 text-center text-muted">Tap a story to start the free preview.</p>
-        <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-4">
           {STORIES.map((s) => (
             <Link
               key={s.slug}

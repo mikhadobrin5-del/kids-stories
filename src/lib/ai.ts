@@ -58,6 +58,16 @@ export function scenePrompt(scene: string, outfit: string, look: Look, photos: n
   );
 }
 
+// Narration and music for the studio cut (both ElevenLabs on fal).
+// TTS: $0.10 per 1,000 characters (a whole film is ~600). Music: $0.60 per minute, composed once per story.
+export const VOICE_MODEL = process.env.FAL_VOICE_MODEL || "fal-ai/elevenlabs/tts/multilingual-v2";
+export const MUSIC_MODEL = process.env.FAL_MUSIC_MODEL || "elevenlabs/music/v2.5";
+
+export function firstAudioUrl(data: unknown): string | null {
+  const d = data as { audio?: { url?: string } };
+  return d?.audio?.url ?? null;
+}
+
 /** Pull the first image URL out of a fal result, whatever the exact model. */
 export function firstImageUrl(data: unknown): string | null {
   const d = data as { images?: { url?: string }[]; image?: { url?: string } };

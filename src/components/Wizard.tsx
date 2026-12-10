@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Trailer, { type TrailerFrame } from "@/components/Trailer";
 import { BRAND, OFFERS, type OfferKey, formatUsd, perMovie } from "@/lib/offers";
-import { type Story, personalize } from "@/lib/stories";
+import { type Lang, type Story, personalize } from "@/lib/stories";
+import { VOICES } from "@/lib/voices";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 const OCCASIONS = [
@@ -29,6 +30,8 @@ type SceneState = Asset | null | false; // null = still painting, false = failed
 type Look = (typeof LOOKS)[number]["key"];
 type Clip = { state: "idle" | "working" | "done" | "failed"; url?: string; job?: string; error?: string };
 type Photo = { id: string; file: File; url: string };
+/** Studio: the narrator's recording of every scene (same order as the story's scenes). */
+type Narration = { lang: Lang; name: string; voice: string; urls: string[] };
 
 // Everything needed to pick up where the parent left off (refresh, back from checkout, came back later).
 type Draft = {
@@ -53,6 +56,9 @@ type Draft = {
   clip: Clip;
   /** Studio: a 10-second animated shot per scene, for the cut of the whole movie. */
   shots: Clip[];
+  narration: Narration | null;
+  /** Studio: a freshly composed soundtrack, until it's pinned in the story template. */
+  music: string;
   error: string;
   savedAt: number;
 };
@@ -78,6 +84,8 @@ const blank = (): Draft => ({
   offer: "pack3",
   clip: { state: "idle" },
   shots: [],
+  narration: null,
+  music: "",
   error: "",
   savedAt: 0,
 });
@@ -171,6 +179,9 @@ export default function Wizard({ story }: { story: Story }) {
   const [payError, setPayError] = useState("");
   const [show, setShow] = useState<"" | "trailer" | "film">("");
   const [studio, setStudio] = useState(false);
+  const [narr, setNarr] = useState<{ lang: Lang; name: string; voice: string }>({ lang: "en", name: "", voice: VOICES[0] });
+  const [studioBusy, setStudioBusy] = useState<"" | "voice" | "music">("");
+  const [studioError, setStudioError] = useState("");
   const [dragging, setDragging] = useState(false);
   const [now, setNow] = useState(0);
   const run = useRef(0);
@@ -498,6 +509,31 @@ export default function Wizard({ story }: { story: Story }) {
     await Promise.all(todo.map(shootScene));
   }
 
+  async function narrate() {
+    const name = narr.name.trim() || dRef.current.name.trim();
+    setStudioBusy("voice");
+    setStudioError("");
+    try {
+      const r = await postJson<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
+      update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
+    } catch (e) {
+      setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
+    }
+    setStudioBusy("");
+  }
+
+  async function composeMusic() {
+    setStudioBusy("music");
+    setStudioError("");
+    try {
+      const r = await postJson<{ url: string }>("/api/studio/music", { story: story.slug });
+      update({ music: r.url });
+    } catch (e) {
+      setStudioError(e instanceof Error ? e.message : "The composer is busy.");
+    }
+    setStudioBusy("");
+  }
+
   async function checkout() {
     setPaying(true);
     setPayError("");
@@ -522,12 +558,26 @@ export default function Wizard({ story }: { story: Story }) {
     }
   }
 
-  // The trailer plays the teaser clip in place of its still; the studio cut plays a shot for every scene.
+  // The trailer plays the teaser clip in place of its still; the studio cut plays a shot for every
+  // scene, with the narrator (in their language, captions too) when one has been recorded.
+  const narration = show === "film" ? d.narration : null;
   const frames: TrailerFrame[] = useMemo(() => {
     const teaserAt = d.scenes.findIndex(Boolean);
     return story.scenes.flatMap((sc, i) => {
       const s = d.scenes[i];
       if (!s) return [];
+      if (narration) {
+        const shot = d.shots[i];
+        const text = narration.lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption;
+        return [
+          {
+            url: s.url,
+            caption: personalize(text, narration.name),
+            clip: shot?.state === "done" ? shot.url : undefined,
+            voice: narration.urls[i],
+          },
+        ];
+      }
       const shot = d.shots[i];
       const clip =
         show === "film"
@@ -539,7 +589,7 @@ export default function Wizard({ story }: { story: Story }) {
             : undefined;
       return [{ url: s.url, caption: personalize(sc.caption, d.name.trim() || "your child"), clip }];
     });
-  }, [d.scenes, d.shots, d.clip, d.name, show, story.scenes]);
+  }, [d.scenes, d.shots, d.clip, d.name, narration, show, story.scenes]);
 
   const chip = (active: boolean) =>
     `min-h-11 rounded-full border-2 px-4 py-2 font-bold transition ${
@@ -751,7 +801,7 @@ export default function Wizard({ story }: { story: Story }) {
                 </p>
               </div>
             </div>
-            <div className="mt-4 grid grid-cols-5 gap-2">
+            <div className="mt-4 grid gap-2" style={{ gridTemplateColumns: `repeat(${story.scenes.length}, minmax(0, 1fr))` }}>
               {story.scenes.map((sc, i) => {
                 const s = d.scenes[i];
                 const st = d.shots[i]?.state ?? "idle";
@@ -786,6 +836,55 @@ export default function Wizard({ story }: { story: Story }) {
                 {shotsFailed.length} of {painted} shots didn&apos;t work: {shotsFailed[0].error ?? "the studio had a hiccup"}
               </p>
             )}
+            <div className="mt-5 grid gap-3 rounded-2xl bg-black/[0.03] p-4 sm:grid-cols-[auto_1fr_auto_auto] sm:items-center">
+              <span className="font-bold">🎙️ Narrator</span>
+              <input
+                value={narr.name}
+                onChange={(e) => setNarr({ ...narr, name: e.target.value })}
+                placeholder={`Name to say: ${d.name.trim() || "Timothy"}`}
+                aria-label="Name the narrator says"
+                className="min-h-11 rounded-xl border-2 border-black/10 bg-white px-3"
+              />
+              <select
+                value={narr.lang}
+                onChange={(e) => setNarr({ ...narr, lang: e.target.value as Lang })}
+                aria-label="Narration language"
+                className="min-h-11 rounded-xl border-2 border-black/10 bg-white px-2"
+              >
+                <option value="en">English</option>
+                <option value="ru">Русский</option>
+              </select>
+              <select
+                value={narr.voice}
+                onChange={(e) => setNarr({ ...narr, voice: e.target.value })}
+                aria-label="Narrator voice"
+                className="min-h-11 rounded-xl border-2 border-black/10 bg-white px-2"
+              >
+                {VOICES.map((v) => (
+                  <option key={v}>{v}</option>
+                ))}
+              </select>
+              <button onClick={narrate} disabled={!!studioBusy} className="btn btn-ghost sm:col-span-4">
+                {studioBusy === "voice"
+                  ? "Recording the narrator…"
+                  : d.narration
+                    ? `✓ Narrated by ${d.narration.voice} (${d.narration.lang === "ru" ? "Русский" : "English"}, “${d.narration.name}”) · record again`
+                    : "🎙️ Record the narration"}
+              </button>
+              {story.music && (
+                <div className="flex flex-wrap items-center gap-3 sm:col-span-4">
+                  <span className="font-bold">🎵 Music</span>
+                  {story.music.url || d.music ? (
+                    <span className="text-sm text-muted">✓ The story&apos;s soundtrack is ready</span>
+                  ) : (
+                    <button onClick={composeMusic} disabled={!!studioBusy} className="btn btn-ghost">
+                      {studioBusy === "music" ? "Composing… about a minute" : "Compose the soundtrack (once per story)"}
+                    </button>
+                  )}
+                </div>
+              )}
+              {studioError && <p className="text-sm font-bold text-amber-900 sm:col-span-4">{studioError}</p>}
+            </div>
             <div className="mt-4 grid gap-3 sm:grid-cols-2">
               {!shotsBusy && shotsDone < painted && (
                 <button onClick={makeFilm} className="btn btn-ghost border-accent text-accent">
@@ -872,11 +971,13 @@ export default function Wizard({ story }: { story: Story }) {
         {show && (
           <Trailer
             brand={BRAND}
-            storyTitle={story.title}
-            childName={childName}
+            storyTitle={narration?.lang === "ru" ? (story.titleRu ?? story.title) : story.title}
+            childName={narration?.name ?? childName}
             avatarUrl={d.avatar?.url}
             frames={frames}
             film={show === "film"}
+            music={story.music?.url || d.music || undefined}
+            lang={narration?.lang ?? "en"}
             onClose={() => setShow("")}
           />
         )}

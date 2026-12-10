@@ -4,7 +4,7 @@ import { Fredoka, Nunito } from "next/font/google";
 import { BRAND, COMPANY, SUPPORT_EMAIL } from "@/lib/offers";
 import "./globals.css";
 
-const nunito = Nunito({ variable: "--font-nunito", subsets: ["latin"] });
+const nunito = Nunito({ variable: "--font-nunito", subsets: ["latin", "cyrillic"] });
 const fredoka = Fredoka({ variable: "--font-fredoka", subsets: ["latin"] });
 
 const description =
