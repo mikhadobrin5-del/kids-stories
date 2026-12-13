@@ -15,6 +15,8 @@ type SceneLab = {
   best3refine?: Img;
   swap?: Img;
   pro?: Img;
+  /** The same scene painted again after its prompt was rewritten (calm face toward the camera). */
+  framing?: Img;
   errors: string[];
 };
 type Source = { slug: string; name: string; photoRefs: string[]; avatarRef: string; age: number | null; look: string; scenes: (Img | null)[] };
@@ -37,6 +39,7 @@ const VARIANTS = [
   { key: "best3refine", label: "Лучший из 3 + дорисовка", cost: 0.18 },
   { key: "swap", label: "Face swap", cost: 0.095 },
   { key: "pro", label: "Портрет на Nano Banana Pro", cost: 0.045 },
+  { key: "framing", label: "Новый кадр: спокойное лицо к камере", cost: 0.045 },
 ] as const;
 type VariantKey = (typeof VARIANTS)[number]["key"];
 
