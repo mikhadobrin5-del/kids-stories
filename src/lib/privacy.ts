@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { kv } from "@/lib/kv";
-import { DRAFT, type Order, getOrder, listOrderIds, markErasing, unmarkErasing, updateOrder } from "@/lib/orders";
+import { DRAFT, type Order, getOrder, listOrderIds, markErasing, requeueErase, unmarkErasing, updateOrder } from "@/lib/orders";
 import { copyIntoOrder, eraseStored, isOrderRef, isRef, privateStorage } from "@/lib/storage";
 import { stripe } from "@/lib/stripe";
 
@@ -43,7 +43,12 @@ export async function secureOrderFiles(orderId: string): Promise<void> {
   // order's folder must not outlive the erase.
   const cleanUpIfErased = async () => {
     if (!(await getOrder(orderId))?.erasedAt) return false;
-    await eraseStored([], `orders/${orderId}/`);
+    try {
+      await eraseStored([], `orders/${orderId}/`);
+    } catch (e) {
+      await requeueErase(orderId, []); // the erase's retry deletes the whole folder
+      throw e;
+    }
     return true;
   };
   let photos: string[], avatar: string, scenes: string[];

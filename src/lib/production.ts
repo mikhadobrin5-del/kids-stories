@@ -1,7 +1,7 @@
 import "server-only";
 import { clipPrompt, parseLook, scenePrompt } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
-import { type Order, type OrderStatus, getOrder, updateOrder } from "@/lib/orders";
+import { type Order, type OrderStatus, getOrder, requeueErase, updateOrder } from "@/lib/orders";
 import { type Lang, getStory, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 
@@ -368,7 +368,11 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       });
       if (!saved?.changed && (saved?.order ?? (await getOrder(order.id)))?.erasedAt) {
         // The family's data was erased while this file was being stored: it must not outlive the erase.
-        await provider.discard(ref).catch((e) => console.error(`order ${order.id}: discarding ${ref} failed`, e));
+        await provider.discard(ref).catch(async (e) => {
+          // Not deleted: hand it to the erase's retry (desk "Finish erasing", daily cron) instead of forgetting it.
+          console.error(`order ${order.id}: discarding ${ref} failed, queued for the erase retry`, e);
+          await requeueErase(order.id, [ref]).catch((e2) => console.error(`order ${order.id}: requeue failed`, e2));
+        });
         did.push(`${kind} ${shot}: discarded (order erased)`);
         continue;
       }

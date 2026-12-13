@@ -310,6 +310,42 @@ describe("erasing an order (task 06)", () => {
     expect(bucket.keys()).toEqual([neighbour]); // nothing the worker stored after the erase is left
   });
 
+  it("a late file whose deletion fails is handed to the erase retry, not forgotten (Codex review, stage 3 round 6)", async () => {
+    await transition(id, ["checkout"], "paid", "test");
+    await secureOrderFiles(id);
+    await startProduction(id);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let n = 0;
+    const provider: Provider = {
+      submit: async () => `req-${++n}`,
+      check: async () => ({ state: "done", url: "https://v3.fal.media/files/out.mp4" }),
+      keep: async (orderId, name, _url, ext) => {
+        await gate;
+        const key = `orders/${orderId}/${name}.${ext}`;
+        bucket.add(key);
+        return `b2:${key}`;
+      },
+      discard: (ref) => eraseStored([ref]).then(() => undefined),
+      url: async (r) => r,
+      inspect: async () => ({ container: "mp4", codec: "h264", duration: 50, width: 1472, height: 624, fps: 24, audioCodec: "aac" }),
+    };
+    await advance(id, provider);
+    const collecting = advance(id, provider);
+    await new Promise((r) => setTimeout(r, 0));
+    await eraseOrder(id, "parent asked");
+    expect((await getOrder(id))!.erasedFilesAt).toBeTruthy(); // the erase itself finished
+    bucket.hooks.failDeletes = 1; // storage hiccups on the first late file
+    release();
+    await collecting;
+    expect(bucket.count(`orders/${id}/`)).toBeGreaterThan(0); // one late file is left for now
+    const o = (await getOrder(id))!;
+    expect(o.erasedFilesAt).toBeNull(); // the desk shows "Finish erasing" again
+    expect((await listOrderIds("erasing")).ids).toEqual([id]);
+    expect(await finishPendingErasures()).toBe(1); // the daily cron
+    expect(bucket.keys()).toEqual([neighbour]);
+  });
+
   it("counts provider copies it can't delete (they expire within 30 days)", async () => {
     const { id: other } = await orderForDraft("fedcba9876543210fedc", { ...content, photoRefs: ["https://v3.fal.media/files/p.jpg"] }, "v1");
     const r = (await eraseOrder(other, ""))!;

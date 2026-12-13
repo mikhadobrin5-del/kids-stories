@@ -65,12 +65,18 @@
 | --- | --- | --- | --- |
 | 1 (P2) | Если удаление файлов упало после очистки заказа, повторить его со стола было нельзя, и никто не дочищал очередь | Отметка `erasedFilesAt` ставится только после удаления файлов; заказ в списке `orders:erasing` до конца; стол показывает «Finish erasing»; ежедневный cron дозавершает | `tests/unit/privacy.test.ts` (сбой удаления → заказ очищен, файлы ждут; `finishPendingErasures` дочищает бакет и список) |
 
+Круг 6 (`19608cf`): 1 замечание, исправлено:
+
+| # | Замечание Codex | Исправление | Тест |
+| --- | --- | --- | --- |
+| 1 (P2) | Если удаление «позднего» файла работника не удалось, он оставался без следа | `requeueErase`: файл в `eraseQueue`, `erasedFilesAt` сбрасывается, заказ снова в `orders:erasing`; так же для копий `secureOrderFiles` | `tests/unit/privacy.test.ts` (сбой удаления позднего файла → заказ снова ждёт; cron дочищает; без исправления падает) |
+
 ### Прогон
 
 ```
 npm run lint       → 0 ошибок
 npm run typecheck  → 0 ошибок
-npm test           → Test Files 20 passed (20), Tests 165 passed (165)
+npm test           → Test Files 20 passed (20), Tests 166 passed (166)
 npx next build     → успешно; /api/watch, /api/erase, /api/cron, /api/production/hook — ƒ (по запросу)
 ```
 

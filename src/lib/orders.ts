@@ -258,6 +258,15 @@ export const indexPaidOrder = (id: string) => addToIndex("paid", id);
 /** Orders whose erase hasn't finished deleting files: the daily cron finishes them. */
 export const markErasing = (id: string) => addToIndex("erasing", id);
 
+/**
+ * Files of an erased order whose deletion failed (e.g. a worker's result that landed after the erase): queued, and
+ * the order listed again as erasing, so the desk's "Finish erasing" and the daily cron delete them.
+ */
+export async function requeueErase(id: string, refs: string[]): Promise<void> {
+  await updateOrder(id, (o) => ({ ...o, eraseQueue: [...new Set([...(o.eraseQueue ?? []), ...refs])], erasedFilesAt: null }));
+  await markErasing(id);
+}
+
 export async function unmarkErasing(id: string): Promise<void> {
   for (let i = 0; i < 8; i++) {
     const raw = await kv().get(INDEX.erasing);
