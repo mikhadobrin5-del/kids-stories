@@ -2,7 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { kv } from "@/lib/kv";
 import { DRAFT, type Order, getOrder, listOrderIds, markErasing, requeueErase, unmarkErasing, updateOrder } from "@/lib/orders";
-import { copyIntoOrder, eraseStored, isOrderRef, isRef, privateStorage } from "@/lib/storage";
+import { JOB_ID, copyIntoOrder, eraseStored, isOrderRef, isRef, privateStorage } from "@/lib/storage";
 import { stripe } from "@/lib/stripe";
 
 // One policy for a family's data (audit task 06):
@@ -230,14 +230,31 @@ export async function finishPendingErasures(): Promise<number> {
   return done;
 }
 
+const JOB_FENCE = (id: string) => `erased-job:${id}`;
+const JOB_FENCE_TTL = 32 * 24 * 3600; // longer than fal keeps a result (30 days): no later poll can store it again
+
+/** True when the family deleted the preview this job belongs to: its result must not be stored (any more). */
+export async function previewJobErased(jobId: string): Promise<boolean> {
+  return (await kv().get(JOB_FENCE(jobId))) !== null;
+}
+
 /**
  * A family deletes its preview (before or without ordering). The browser sends the references it holds; only
  * preview and photo files are accepted (their random names are the proof of ownership), never order files.
+ * It also sends the ids of the preview's jobs: a job whose result is still being collected may store it after the
+ * deletion, so each job is fenced first (the job poll checks the fence after storing and deletes its own copy),
+ * then its stored result, named by the job id, is deleted whether or not the browser has its reference yet.
  */
-export async function erasePreview(refs: unknown[]): Promise<EraseReport> {
+export async function erasePreview(refs: unknown[], jobs: unknown[] = []): Promise<EraseReport> {
   const ok = refs.filter((r): r is string => isRef(r) && !isOrderRef(r)).slice(0, 40);
-  const removedVersions = await eraseStored(ok.filter((r) => r.startsWith("b2:")));
-  return { removedVersions, providerCopies: ok.filter((r) => !r.startsWith("b2:")).length, at: new Date().toISOString() };
+  const ids = [...new Set(jobs.filter((j): j is string => typeof j === "string" && JOB_ID.test(j)))].slice(0, 100);
+  await Promise.all(ids.map((id) => kv().set(JOB_FENCE(id), "1", { ttlSeconds: JOB_FENCE_TTL })));
+  const removedVersions = await eraseStored(
+    ok.filter((r) => r.startsWith("b2:")),
+    undefined,
+    ids,
+  );
+  return { removedVersions, providerCopies: ok.filter((r) => !r.startsWith("b2:")).length + ids.length, at: new Date().toISOString() };
 }
 
 /** Creates (or returns) the family's private link to an approved movie. */

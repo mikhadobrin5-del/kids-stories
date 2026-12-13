@@ -55,7 +55,7 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | worker 600 |
 | `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): walks every paid order, advances production, retries owed emails | — | worker 600 |
 | `/api/watch` (GET) | `?t=<token>`: 302 to a 10-minute signed address of the approved movie (`&download=1` as a file); 404 once revoked or erased | — | — |
-| `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files) | — | api 300 |
+| `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files), fences its jobs | — | api 300 |
 
 ### Spend control (task 01)
 
@@ -135,7 +135,10 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
 
 - **Before an order**: photos and previews live under `photos/` and `previews/` (31-day lifecycle) or at fal (30-day
   expiry). "Delete my photos and this preview" (`/api/erase`) removes every stored version of the draft's files at
-  once. Only preview references are accepted; their random names are the proof of ownership.
+  once. Only preview references are accepted; their random names are the proof of ownership. The browser also sends
+  its job ids: each is fenced (`erased-job:<id>`, 32 days) and its result, stored as `previews/<job id>.<ext>`, is
+  deleted by id; a `/api/job` poll that stores a result checks the fence afterwards and deletes its own copy, so a
+  scene still being collected during the delete is never kept.
 - **After payment** the webhook copies the photos, portrait and scenes into `orders/<order id>/` (server-side copy) and
   remembers the originals in `previewRefs`; production starts only from the order's own copies (`secureOrderFiles`).
   Done once (`filesSecuredAt`); until then every paid event, the status page, the daily cron and production start

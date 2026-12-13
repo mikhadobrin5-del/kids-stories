@@ -77,6 +77,8 @@ type Draft = {
   narration: Narration | null;
   /** Studio: a freshly composed soundtrack, until it's pinned in the story template. */
   music: string;
+  /** Every job this preview has polled (repaints too): "Delete my photos" deletes their results by job id. */
+  jobs: string[];
   error: string;
   savedAt: number;
 };
@@ -110,9 +112,13 @@ const blank = (): Draft => ({
   retakes: 0,
   narration: null,
   music: "",
+  jobs: [],
   error: "",
   savedAt: 0,
 });
+
+/** Jobs polled since this page loaded; saved into the draft (`jobs`) with its next update. */
+const seenJobs = new Set<string>();
 
 /** A copy of `shots` with shot `i` replaced (holes filled in, so it survives JSON). */
 function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
@@ -194,6 +200,12 @@ function draftRefs(d: Draft): string[] {
   return [...new Set(refs.filter(Boolean))];
 }
 
+/** Every job of this draft, finished or still running (its result may land in our bucket after a delete). */
+function draftJobs(d: Draft): string[] {
+  const all = [...(d.jobs ?? []), ...seenJobs, d.avatarJob, ...d.sceneJobs, ...(d.portraitJobs ?? []), d.clip?.job, ...(d.shots ?? []).map((s) => s.job)];
+  return [...new Set(all.filter((j): j is string => Boolean(j)))];
+}
+
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
@@ -203,6 +215,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 
 async function waitFor(requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
   if (!requestId) throw new JobFailed("This picture couldn't be sent to the studio."); // the server couldn't submit it
+  seenJobs.add(requestId);
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     await sleep(kind === "video" ? 5000 : 2500);
@@ -271,6 +284,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
       // A draft gets its id the first time it is saved, so every tab that later opens it shares one order.
       if (!next.id) next.id = crypto.randomUUID();
+      if (seenJobs.size) next.jobs = [...new Set([...(next.jobs ?? []), ...seenJobs])].slice(-100);
       dRef.current = next;
       setD(next);
       try {
@@ -560,12 +574,15 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   async function deletePreview() {
     if (!window.confirm("Delete your photos and this preview from our servers? This can't be undone.")) return;
     try {
-      await postJson("/api/erase", { refs: draftRefs(dRef.current) });
+      // The job ids too: a result still being collected is fenced on the server and never kept.
+      await postJson("/api/erase", { refs: draftRefs(dRef.current), jobs: draftJobs(dRef.current) });
     } catch (e) {
       update({ error: e instanceof Error ? e.message : "We couldn't delete everything right now. Please try again." });
       return;
     }
+    seenJobs.clear();
     startOver();
+    update({ jobs: [] });
   }
 
   function startOver() {

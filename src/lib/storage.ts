@@ -11,6 +11,8 @@ import { falClient, isFalUrl } from "@/lib/ai";
 const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3)$/;
 // A paid order's files. Never accepted from a browser (isRef rejects them): only the server makes and reads them.
 const ORDER_KEY = /^orders\/ord_[0-9a-f]{20}\/[a-z0-9-]{1,60}\.(jpg|png|webp|mp4|mp3)$/;
+/** A fal request id, as preview jobs are named in the bucket. */
+export const JOB_ID = /^[0-9a-f-]{16,64}$/;
 export const isOrderRef = (ref: unknown): boolean => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
 
 let s3: S3Client | null = null;
@@ -113,7 +115,7 @@ const ERASABLE_PREFIX = /^orders\/ord_[0-9a-f]{20}\/$/;
  * Removes files for good: every stored version and delete marker (B2 keeps old versions unless they are removed
  * by version id). Takes b2 references and/or an order folder prefix. Returns how many versions were removed.
  */
-export async function eraseStored(refs: string[], prefix?: string): Promise<number> {
+export async function eraseStored(refs: string[], prefix?: string, jobIds: string[] = []): Promise<number> {
   const store = b2();
   if (!store) return 0;
   const targets: { prefix: string; exact: boolean }[] = refs
@@ -122,6 +124,12 @@ export async function eraseStored(refs: string[], prefix?: string): Promise<numb
   if (prefix) {
     if (!ERASABLE_PREFIX.test(prefix)) throw new Error(`refusing to erase ${prefix}`);
     targets.push({ prefix, exact: false });
+  }
+  // A preview job's result is stored as previews/<job id>.<ext> (storeResult): erasable by its job id alone, even
+  // before the browser has learnt the reference.
+  for (const id of jobIds) {
+    if (!JOB_ID.test(id)) throw new Error(`refusing to erase job ${id}`);
+    targets.push({ prefix: `previews/${id}.`, exact: false });
   }
   let removed = 0;
   for (const t of targets) {

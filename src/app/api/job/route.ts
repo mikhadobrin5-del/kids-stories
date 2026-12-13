@@ -1,5 +1,6 @@
 import { IMAGE_MODEL, VIDEO_MODEL, falClient, firstImageUrl, firstVideoUrl } from "@/lib/ai";
-import { extFromUrl, storeResult } from "@/lib/storage";
+import { previewJobErased } from "@/lib/privacy";
+import { eraseStored, extFromUrl, storeResult } from "@/lib/storage";
 
 const ID = /^[0-9a-f-]{16,64}$/i;
 export const maxDuration = 60; // copying a finished video into the bucket can take a few seconds
@@ -17,10 +18,20 @@ export async function GET(request: Request) {
   try {
     const status = await fal.queue.status(model, { requestId: id });
     if (status.status !== "COMPLETED") return Response.json({ status: "pending" });
+    // The family deleted this preview: never store its result (again), and make sure no earlier copy is left.
+    if (await previewJobErased(id)) {
+      await eraseStored([], undefined, [id.toLowerCase()]);
+      return Response.json({ status: "failed" });
+    }
     const result = await fal.queue.result(model, { requestId: id });
     const falUrl = video ? firstVideoUrl(result.data) : firstImageUrl(result.data);
     if (!falUrl) return Response.json({ status: "failed" });
     const ref = await storeResult(falUrl, id, extFromUrl(falUrl, video ? "mp4" : "jpg"));
+    // Deleted while we were storing it: the deletion may have run before our copy landed, so remove it ourselves.
+    if (await previewJobErased(id)) {
+      await eraseStored([ref]);
+      return Response.json({ status: "failed" });
+    }
     const url = `/api/media?ref=${encodeURIComponent(ref)}`; // stable, same-origin (videos redirect to a signed URL)
     return Response.json({ status: "done", ref, url });
   } catch (e) {

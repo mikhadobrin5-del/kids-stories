@@ -8,6 +8,7 @@ import { eraseStored } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { GET as watch } from "@/app/api/watch/route";
 import { POST as erase } from "@/app/api/erase/route";
+import { GET as job } from "@/app/api/job/route";
 
 vi.mock("@aws-sdk/client-s3", async () => {
   const f = await import("../helpers/fake-b2");
@@ -20,6 +21,16 @@ const checkout = vi.hoisted(() => ({
   create: vi.fn(async (...args: [unknown, { idempotencyKey: string }]) => ({ id: "cs_test_replayed", args })),
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout } }) }));
+// A preview job at fal that has finished (the /api/job poll collects it).
+vi.mock("@/lib/ai", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/lib/ai")>()),
+  falClient: () => ({
+    queue: {
+      status: async () => ({ status: "COMPLETED" }),
+      result: async () => ({ data: { images: [{ url: "https://v3.fal.media/files/out.jpg" }] } }),
+    },
+  }),
+}));
 
 // Task 06: one policy for a family's data. These tests run against an in-memory B2 that keeps every version,
 // like the real bucket, so "deleted" means no version of the file is left anywhere in it.
@@ -62,6 +73,7 @@ beforeEach(async () => {
 afterEach(() => {
   setKvForTests(null);
   vi.unstubAllEnvs();
+  vi.unstubAllGlobals();
 });
 
 /** A paid order taken all the way to an approved movie. */
@@ -466,6 +478,38 @@ describe("deleting a preview from the preview page (task 06)", () => {
     const r = await erasePreview([`b2:orders/${id}/movie.mp4`, `b2:orders/${id}/`, "b2:secrets/x.jpg", 42, null]);
     expect(r.removedVersions).toBe(0);
     expect(bucket.count(`orders/${id}/`)).toBe(before);
+  });
+
+  const JOB = "0f0e0d0c-1111-2222-3333-444455556666";
+  const poll = async () => (await job(new Request(`https://site.test/api/job?id=${JOB}&kind=image`))).json();
+  const jobFiles = () => bucket.keys().filter((k) => k.includes(JOB));
+
+  it("a scene still being collected when the family deletes is not kept, even if it lands after (Codex review, stage 3 round 9)", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    vi.stubGlobal("fetch", async () => {
+      await gate; // the poll is downloading the finished scene
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    const polling = poll();
+    await new Promise((r) => setTimeout(r, 0));
+    await erasePreview([`b2:${photo}`], [JOB]); // the browser doesn't have the scene's reference yet
+    release();
+    expect((await polling).status).toBe("failed");
+    expect(jobFiles()).toEqual([]);
+    expect((await poll()).status).toBe("failed"); // a later poll (another tab) doesn't store it again
+    expect(jobFiles()).toEqual([]);
+  });
+
+  it("a result stored just before the delete is deleted by its job id alone (Codex review, stage 3 round 9)", async () => {
+    vi.stubGlobal("fetch", async () => new Response(new Uint8Array([1, 2, 3])));
+    expect((await poll()).status).toBe("done");
+    expect(jobFiles()).toEqual([`previews/${JOB}.jpg`]);
+    await erasePreview([], [JOB]);
+    expect(jobFiles()).toEqual([]);
+    const other = await erasePreview([], ["../photos/x", 42, "previews/"]); // not job ids: ignored
+    expect(other.removedVersions).toBe(0);
+    expect(bucket.keys()).toContain(neighbour);
   });
 
   it("the endpoint refuses other sites and bad bodies", async () => {
