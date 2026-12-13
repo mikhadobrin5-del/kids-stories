@@ -386,8 +386,14 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         }
         if (kind === "master") {
           pp.qc = qc;
-          o.status = "review";
-          o.history.push({ at: new Date(now).toISOString(), status: "review", note: qc?.ok ? "master ready for review" : `master ready, QC: ${qc?.notes.join("; ")}` });
+          // Refunded (or cancelled) while this was being stored: keep the file on record so an erase finds it,
+          // but never put the movie up for approval and delivery again (Codex review, stage 4).
+          if (ACTIVE.has(o.status)) {
+            o.status = "review";
+            o.history.push({ at: new Date(now).toISOString(), status: "review", note: qc?.ok ? "master ready for review" : `master ready, QC: ${qc?.notes.join("; ")}` });
+          } else {
+            o.history.push({ at: new Date(now).toISOString(), status: o.status, note: `master v${x.version} collected after the order became ${o.status}: not sent for review` });
+          }
         }
         return true;
       });
@@ -438,7 +444,8 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
     const cents = COST[kind];
     let overCap = false;
     const claimed = await save(fresh.id, kind, shot, s.version, (x, pp, o) => {
-      if (o.erasedAt || !(x.status === "todo" || (x.status === "retry" && x.at <= now))) return false; // never submit for an erased order
+      // Never submit for an erased order, or one refunded or cancelled since the check above.
+      if (o.erasedAt || !ACTIVE.has(o.status) || !(x.status === "todo" || (x.status === "retry" && x.at <= now))) return false;
       if (pp.costCents + cents > capCents()) {
         Object.assign(x, { status: "manual", error: `cost cap of $${(capCents() / 100).toFixed(2)} reached` });
         overCap = true;

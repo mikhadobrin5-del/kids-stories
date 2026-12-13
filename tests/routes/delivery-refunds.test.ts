@@ -230,6 +230,22 @@ describe("refunds (task 07, Q07)", () => {
     );
   });
 
+  it("a late \"pending\" event can't undo a refund that already succeeded (Codex review, stage 4)", async () => {
+    const a = { object: "refund", id: "re_a", amount: 1000, currency: "usd", status: "succeeded", payment_intent: "pi_1", metadata: {} };
+    await signed("refund.updated", a);
+    await signed("refund.created", { ...a, status: "pending" }); // delivered after the success
+    let o = (await getOrder(id))!;
+    expect(o.refunds).toEqual([expect.objectContaining({ id: "re_a", status: "succeeded" })]);
+    await signed("refund.created", { ...a, id: "re_b", amount: 2900 });
+    o = (await getOrder(id))!;
+    expect(o.status).toBe("refunded"); // $10 + $29: all of it is back
+    // A refund that fails after it succeeded (rare, but Stripe does it) is recorded and alerts the team.
+    await signed("refund.failed", { ...a, status: "failed" });
+    o = (await getOrder(id))!;
+    expect(o.refunds!.find((x) => x.id === "re_a")!.status).toBe("failed");
+    expect(await keys()).toContain("studio-refund-failed:re_a");
+  });
+
   it("ignores refunds of payments that aren't ours", async () => {
     const r = await signed("refund.created", { object: "refund", id: "re_other", amount: 100, currency: "usd", status: "succeeded", payment_intent: "pi_other", metadata: {} });
     expect(await r.json()).toMatchObject({ ignored: "refund of an unknown payment" });

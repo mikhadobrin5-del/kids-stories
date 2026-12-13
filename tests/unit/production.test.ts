@@ -281,6 +281,37 @@ describe("production queue (task 05)", () => {
     expect(r.error).toContain("scene pictures");
   });
 
+  it("a refund recorded while the master is being stored doesn't reopen the order (Codex review, stage 4)", async () => {
+    const f = fake();
+    await startProduction(orderId);
+    await advance(orderId, f.provider);
+    f.finish();
+    await advance(orderId, f.provider); // every shot done, the master submitted
+    f.finish();
+    vi.mocked(f.provider.keep).mockImplementationOnce(async (_o: string, name: string, url: string) => {
+      await updateOrder(orderId, (o) => ({ ...o, status: "refunded" })); // the refund lands mid-store
+      return `${url}#${name}`;
+    });
+    await advance(orderId, f.provider);
+    expect(await status()).toBe("refunded");
+    expect((await prod()).master).toMatchObject({ status: "done", ref: expect.stringContaining("master-v1") }); // on record for an erase
+    expect(await approve(orderId)).toBe(false);
+  });
+
+  it("submits nothing more once the order is refunded mid-run (Codex review, stage 4)", async () => {
+    const f = fake();
+    await startProduction(orderId);
+    let before = -1;
+    vi.mocked(f.provider.url).mockImplementationOnce(async (ref: string) => {
+      await updateOrder(orderId, (o) => ({ ...o, status: "refunded" }));
+      before = vi.mocked(f.provider.submit).mock.calls.length;
+      return ref;
+    });
+    await advance(orderId, f.provider);
+    expect(before).toBeGreaterThanOrEqual(0);
+    expect(vi.mocked(f.provider.submit).mock.calls.length).toBe(before);
+  });
+
   it("an erased order is never worked on again, even with jobs in flight (task 06)", async () => {
     const f = fake();
     await startProduction(orderId);

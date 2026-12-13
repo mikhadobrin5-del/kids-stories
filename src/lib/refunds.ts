@@ -16,6 +16,11 @@ import { stripe } from "@/lib/stripe";
 // - once the whole amount is refunded the order is "refunded", production stops and the family's link dies.
 
 const STALE_MS = 60_000;
+// A refund only moves forward: requires_action → pending → succeeded → (rarely, later) failed; canceled ends a
+// pending one. Stripe's events can arrive out of order (a late "pending" after "succeeded"), so an event that would
+// move a refund back is stale and ignored: it must not turn a success back into money still owed.
+const STAGE: Record<string, number> = { requires_action: 0, pending: 1, succeeded: 2, failed: 3, canceled: 3 };
+const stage = (s: string) => STAGE[s] ?? 1;
 const stripeCode = (e: unknown) => (e as { statusCode?: number }).statusCode ?? 0;
 
 export type RefundView = {
@@ -88,7 +93,8 @@ export async function recordRefund(orderId: string, r: RefundView): Promise<Orde
   const res = await updateOrder(orderId, (o) => {
     succeededNow = false;
     const prev = o.refunds?.find((x) => x.id === r.id);
-    if (prev && prev.status === status && prev.amountCents === r.amount) return null;
+    if (prev && stage(status) < stage(prev.status)) return null; // a stale event (Codex review, stage 4)
+    if (prev && stage(status) === stage(prev.status) && (prev.status !== status || prev.amountCents === r.amount)) return null; // nothing new
     // A refund of a duplicate payment (another session that also took money) gives back that payment, not the movie.
     const duplicate = !!r.paymentIntent && !!o.stripe.paymentIntent && r.paymentIntent !== o.stripe.paymentIntent;
     const entry = { id: r.id, amountCents: r.amount, currency: r.currency, status, at: prev?.at ?? at, ...(duplicate || prev?.duplicate ? { duplicate: true } : {}) };
