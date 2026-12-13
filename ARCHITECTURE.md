@@ -138,7 +138,8 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   conflict, so concurrent webhooks or clicks can't overwrite each other.
 - **One order per draft**: the draft gets a random id on its first save (legacy drafts on load), and checkout sends
   it; `draft-order:<draftId>:<offer>` is claimed with set-if-absent, so simultaneous clicks or two tabs share one
-  order. An unpaid order takes the latest content.
+  order. The order itself is created "if absent" on every click, so a link whose order write failed heals itself.
+  An unpaid order takes the latest content.
 - **One payable session per order** (`openSession` in `src/app/api/checkout/route.ts`):
   - the stored session is reused until Stripe's own expiry (default 24 h; no `expires_at` is sent);
   - before a replacement, the old session is expired at Stripe; if it turns out `complete`, the family gets the
