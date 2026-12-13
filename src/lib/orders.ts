@@ -133,7 +133,7 @@ export type Order = OrderContent & {
   /** The team's refund click (task 07): one Stripe refund per attempt, whatever the number of clicks. */
   refundRequest?: { attempt: number; status: "requested" | "sent" | "failed"; at: string; error: string; reason: string; refundId: string } | null;
   /** Refunds as Stripe reports them (ours and any made in the Stripe dashboard). */
-  refunds?: { id: string; amountCents: number; currency: string; status: string; at: string }[];
+  refunds?: { id: string; amountCents: number; currency: string; status: string; at: string; duplicate?: boolean }[];
   /** Card disputes (chargebacks) as Stripe reports them. */
   disputes?: { id: string; amountCents: number; status: string; reason: string; at: string }[];
   history: { at: string; status: OrderStatus; note: string }[];

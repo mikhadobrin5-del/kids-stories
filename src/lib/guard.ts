@@ -1,4 +1,5 @@
 import "server-only";
+import { trackSpend } from "@/lib/analytics";
 import { type Pot, notSubmitted, release, reserve } from "@/lib/budget";
 import { isStudio } from "@/lib/studio";
 
@@ -98,15 +99,23 @@ export async function admit(request: Request, action: keyof typeof LIMITS, pot: 
   }
   const reservation = await reserve(pot, cents);
   if (!reservation) return { refused: Response.json({ error: OVER[pot], code: "daily_limit" }, { status: 503 }) };
+  // Analytics (task 08): spend per endpoint, and per preview funnel when the browser names its draft (X-Draft).
+  const draft = request.headers.get("x-draft") ?? "";
+  await trackSpend(action, cents, draft);
+  const giveBack = async (c?: number) => {
+    const before = reservation.released;
+    await release(reservation, c);
+    await trackSpend(action, -(reservation.released - before), draft);
+  };
   return {
     refused: null,
-    giveBack: (c?: number) => release(reservation, c),
+    giveBack,
     settle: async (unitCents, jobs) => {
       const results = await Promise.allSettled(jobs);
       const ok = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
       const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
       const certain = failed.filter(notSubmitted).length;
-      if (certain) await release(reservation, unitCents * certain);
+      if (certain) await giveBack(unitCents * certain);
       return { ok, failed, each: results.map((r) => (r.status === "fulfilled" ? r.value : null)) };
     },
   };

@@ -1,4 +1,5 @@
 import type Stripe from "stripe";
+import { trackPayment } from "@/lib/analytics";
 import { runAfterResponse } from "@/lib/background";
 import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
@@ -56,11 +57,11 @@ async function handle(event: Stripe.Event): Promise<Outcome> {
     case "checkout.session.async_payment_succeeded":
     case "checkout.session.async_payment_failed":
     case "checkout.session.expired":
-      return session(event.type, event.data.object as Stripe.Checkout.Session);
+      return session(event.type, event.data.object as Stripe.Checkout.Session, event.created * 1000);
     case "refund.created":
     case "refund.updated":
     case "refund.failed":
-      return refund(event.data.object as Stripe.Refund);
+      return refund(event.data.object as Stripe.Refund, event.livemode);
     case "charge.dispute.created":
     case "charge.dispute.updated":
     case "charge.dispute.closed":
@@ -77,11 +78,12 @@ async function orderFor(metadata: Stripe.Metadata | null | undefined, paymentInt
   return metadata?.order_id || (await orderIdForPayment(paymentIntent));
 }
 
-async function refund(r: Stripe.Refund): Promise<Outcome> {
-  const id = await orderFor(r.metadata, idOf(r.payment_intent));
+async function refund(r: Stripe.Refund, livemode: boolean): Promise<Outcome> {
+  const pi = idOf(r.payment_intent);
+  const id = await orderFor(r.metadata, pi);
   const order = id ? await getOrder(id) : null;
   if (!order) return ok({ ignored: "refund of an unknown payment" });
-  await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status });
+  await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: pi, created: r.created, livemode });
   runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
   return ok({ order: order.id, refund: r.status });
 }
@@ -103,7 +105,7 @@ function matches(order: Order, s: Stripe.Checkout.Session): string | null {
   return null;
 }
 
-async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): Promise<Outcome> {
+async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session, eventAt: number): Promise<Outcome> {
   const id = s.metadata?.order_id ?? s.client_reference_id ?? "";
   const order = await getOrder(id);
   if (!order) {
@@ -168,6 +170,8 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
     dueAt: dueFrom(at),
     outbox: [...o.outbox, outboxItem("studio-new-order"), outboxItem("customer-paid")],
   }));
+  // Analytics (task 08): every paying session counts once (a duplicate too: Stripe reports that money as well).
+  await trackPayment({ session: s.id, draftId: order.draftId, amountCents: s.amount_total ?? 0, currency: s.currency ?? order.currency, at: eventAt, mode: s.livemode ? "live" : "test" });
   if (!r.moved) {
     // Already paid. If this is a different session, the family paid twice (e.g. two open tabs): flag it for a refund.
     const dup = await updateOrder(order.id, (o) =>
@@ -185,7 +189,8 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
   // The worker and the desk find paid orders through this list. If it can't be written, the event fails (500) and
   // Stripe retries it; the retry finds the order already paid and writes the list again.
   await indexPaidOrder(order.id);
-  // Refunds and disputes name the payment: remember which order it paid (Stripe retries if this fails).
+  // Refunds and disputes name the payment: remember which order it paid (Stripe retries if this fails). A duplicate
+  // payment is indexed too, so its refund finds the order (recorded without counting as a refund of the movie).
   if (pi) await indexPayment(pi, order.id);
   if (r.moved && r.order?.erasedAt) {
     // The family's data was erased while a checkout page was still open (erasing closes it, so this is a race).

@@ -55,6 +55,7 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | worker 600 |
 | `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): walks every paid order, advances production, retries owed emails | — | worker 600 |
 | `/api/watch` (GET) | `?t=<token>`: 302 to a 10-minute signed address of the approved movie (`&download=1` as a file); 404 once revoked or erased | — | — |
+| `/api/studio/report` (GET) | One day's anonymous numbers; `&reconcile=1` compares payments and refunds with Stripe (studio key) | — | — |
 | `/api/orders/link` | "Email me the link again" on the status page: queues the delivery link to the order's own email (3 a day) | — | api 300 |
 | `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files), fences its jobs | — | api 300 |
 
@@ -246,6 +247,25 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   team (`studio-refund-failed`, `studio-dispute`). Amounts and Stripe ids stay after an erase (accounting).
 - The Stripe webhook endpoint must subscribe to these events too (Sandbox setup).
 
+## Anonymous analytics and reconciliation (task 08, `src/lib/analytics.ts`)
+
+- **Only counters**, per UTC day and mode: `stats:<test|live>:<day>:<metric>` (kept 400 days). Metrics: funnels that
+  reached a stage (`preview`, `checkout`, `paid`, `delivered`, `refunded`, once per funnel), AI spend per endpoint
+  (`cost:avatar`, `cost:scenes`, …, `cost:production`), payments and refunds per currency (cents and count), and
+  `paid_funnel_cost_cents`: what the previews of the funnels that paid that day cost.
+- **A funnel** is an HMAC of the draft id (`ANALYTICS_SALT`), never the draft id itself. The preview page sends its
+  draft id as `X-Draft`; `admit()` counts each reservation (minus what is given back) toward the endpoint and the
+  funnel. No name, email, photo, file reference, IP or order content is stored (a test scans every key and value).
+- **Test vs live**: payments and refunds by Stripe's `livemode`; AI spend by the deployment (Vercel production is
+  live, Preview and local are test). The webhook already ignores the other mode's events.
+- **Exactly once**: a payment counts once per paying session (`counted:paid:<session>`, a duplicate payment counts
+  too: Stripe has that money), a refund once when it reaches `succeeded` (`counted:refund:<id>`), on the day Stripe
+  created it. A refund of a duplicate payment is recorded on the order as `duplicate` and never refunds the movie.
+- **Reconciliation** (desk "Check against Stripe", `GET /api/studio/report?day=&reconcile=1`): succeeded charges and
+  refunds Stripe created that UTC day, limited to payments of our orders (`payment-order:<pi>`), summed per currency
+  and compared with our counters. Known edge: a bank payment confirmed days later counts on its confirmation day
+  with us and on its creation day at Stripe.
+
 ## Production of paid orders (task 05)
 
 ```
@@ -296,6 +316,7 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 | `STUDIO_KEY` | Locks the studio tools behind `/studio`; opens the order desk; signs the fal webhook |
 | `PRODUCTION_CAP_USD`, `CRON_SECRET`, `FAL_COMPOSE_MODEL` | Per-order AI ceiling; the daily worker; the master's compose model |
 | `SALES_PAUSED`, `NEXT_PUBLIC_PACK_ENABLED` | Sales kill switch; turn the 3-movie pack on |
+| `ANALYTICS_SALT` | Key of the hash that links a preview funnel's anonymous counters (task 08); set once, never change |
 
 ## Tests
 

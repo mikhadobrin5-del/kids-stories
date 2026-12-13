@@ -420,6 +420,88 @@ function One({ id }: { id: string }) {
   );
 }
 
+type DayNumbers = {
+  day: string;
+  mode: string;
+  funnels: Record<string, number>;
+  costCents: Record<string, number>;
+  totalCostCents: number;
+  paidFunnelCostCents: number;
+  money: Record<string, { paidCents: number; payments: number; refundedCents: number; refunds: number }>;
+};
+type Reconciliation = {
+  rows: { currency: string; ours: { paidCents: number; refundedCents: number }; stripe: { paidCents: number; refundedCents: number }; match: boolean }[];
+  match: boolean;
+};
+
+/** Task 08: one day's anonymous funnel, AI spend, payments and refunds, and the check against Stripe. */
+function Numbers() {
+  const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10));
+  const [mode, setMode] = useState<"test" | "live">("test");
+  const [data, setData] = useState<{ report: DayNumbers; reconciliation?: Reconciliation } | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const fetchDay = useCallback(
+    async (withStripe: boolean) => {
+      setBusy(true);
+      const r = await load<{ report: DayNumbers; reconciliation?: Reconciliation }>(`/api/studio/report?day=${day}&mode=${mode}${withStripe ? "&reconcile=1" : ""}`);
+      setData(r.data);
+      setError(r.error);
+      setBusy(false);
+    },
+    [day, mode],
+  );
+  const r = data?.report;
+  return (
+    <details className="card p-4 text-sm">
+      <summary className="cursor-pointer font-bold">Daily numbers (anonymous) and Stripe check</summary>
+      <div className="mt-3 flex flex-wrap items-center gap-2">
+        <input type="date" className="rounded-xl border-2 border-black/10 px-3 py-1" value={day} onChange={(e) => setDay(e.target.value)} />
+        <select className="rounded-xl border-2 border-black/10 px-3 py-1" value={mode} onChange={(e) => setMode(e.target.value as "test" | "live")}>
+          <option value="test">Test (Sandbox, Preview)</option>
+          <option value="live">Live</option>
+        </select>
+        <button className="btn btn-ghost" disabled={busy} onClick={() => fetchDay(false)}>
+          Show
+        </button>
+        <button className="btn btn-ghost" disabled={busy} onClick={() => fetchDay(true)}>
+          Check against Stripe
+        </button>
+      </div>
+      {error && <p className="mt-2 font-bold text-red-700">{error}</p>}
+      {r && (
+        <div className="mt-3 space-y-1">
+          <p>
+            Funnels: {Object.entries(r.funnels).map(([k, v]) => `${k} ${v}`).join(" · ")}
+          </p>
+          <p>
+            AI spend {usd(r.totalCostCents)}: {Object.entries(r.costCents).filter(([, v]) => v).map(([k, v]) => `${k} ${usd(v)}`).join(" · ") || "none"}
+          </p>
+          <p>Previews behind today&apos;s paid orders cost {usd(r.paidFunnelCostCents)}.</p>
+          {Object.entries(r.money).map(([c, m]) => (
+            <p key={c}>
+              {c.toUpperCase()}: paid {usd(m.paidCents)} ({m.payments}) · refunded {usd(m.refundedCents)} ({m.refunds})
+            </p>
+          ))}
+        </div>
+      )}
+      {data?.reconciliation && (
+        <div className="mt-3 space-y-1">
+          <p className={data.reconciliation.match ? "font-bold text-emerald-700" : "font-bold text-red-700"}>
+            {data.reconciliation.match ? "Matches Stripe." : "Doesn't match Stripe: check the day's orders and webhooks."}
+          </p>
+          {data.reconciliation.rows.map((x) => (
+            <p key={x.currency}>
+              {x.currency.toUpperCase()}: ours paid {usd(x.ours.paidCents)} / refunded {usd(x.ours.refundedCents)} · Stripe paid {usd(x.stripe.paidCents)} / refunded{" "}
+              {usd(x.stripe.refundedCents)}
+            </p>
+          ))}
+        </div>
+      )}
+    </details>
+  );
+}
+
 export default function OrderDesk() {
   const id = useSearchParams().get("id");
   return (
@@ -429,6 +511,7 @@ export default function OrderDesk() {
           ← All orders
         </Link>
       )}
+      {!id && <Numbers />}
       {id ? <One key={id} id={id} /> : <List />}
     </div>
   );

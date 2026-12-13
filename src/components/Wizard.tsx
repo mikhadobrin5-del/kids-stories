@@ -206,8 +206,13 @@ function draftJobs(d: Draft): string[] {
   return [...new Set(all.filter((j): j is string => Boolean(j)))];
 }
 
+/** The draft this page works on: sent as X-Draft so the server can count a preview's spend anonymously (task 08). */
+let draftForRequests = "";
+
 async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "Something went wrong. Please try again.");
   return data as T;
@@ -284,6 +289,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
       // A draft gets its id the first time it is saved, so every tab that later opens it shares one order.
       if (!next.id) next.id = crypto.randomUUID();
+      draftForRequests = next.id;
       if (seenJobs.size) next.jobs = [...new Set([...(next.jobs ?? []), ...seenJobs])].slice(-100);
       dRef.current = next;
       setD(next);
@@ -431,6 +437,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     }
     if (saved) {
       dRef.current = saved;
+      draftForRequests = saved.id;
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time restore from localStorage after hydration
       setD(saved);
       if (saved.phase === "working" || (saved.phase === "reveal" && saved.scenes.some((s) => s === null))) void pipeline();

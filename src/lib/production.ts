@@ -1,5 +1,6 @@
 import "server-only";
 import { clipPrompt, parseLook, scenePrompt } from "@/lib/ai";
+import { trackSpend } from "@/lib/analytics";
 import { COST_CENTS } from "@/lib/budget";
 import { type Order, type OrderStatus, getOrder, requeueErase, updateOrder } from "@/lib/orders";
 import { type Lang, getStory, personalize } from "@/lib/stories";
@@ -456,6 +457,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       did.push(`${kind} ${shot}: over the cost cap, waiting for a person`);
       continue;
     }
+    await trackSpend("production", cents, "", now);
     const attempt = find(claimed.order.production, kind, shot)?.attempts ?? 0;
     try {
       const requestId = await provider.submit(kind, input, { kind, order: fresh.id, env: process.env.VERCEL_ENV ?? "local" });
@@ -478,6 +480,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId: "", cents: refused ? 0 : cents, outcome: refused ? "not_submitted" : "failed", error: message });
         return true;
       });
+      if (refused) await trackSpend("production", -cents, "", now);
       did.push(`${kind} ${shot}: submit failed (${message})`);
     }
   }

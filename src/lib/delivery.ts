@@ -1,4 +1,5 @@
 import "server-only";
+import { trackStage } from "@/lib/analytics";
 import { PAID, type Order, updateOrder, withEmail } from "@/lib/orders";
 import { deliveryLink } from "@/lib/privacy";
 
@@ -30,6 +31,7 @@ export async function deliverMovie(orderId: string): Promise<{ ok: true; token: 
   });
   if (!r) return { ok: false, error: "No such order." };
   if (!r.changed && r.order.status !== "delivered") return { ok: false, error: `The order is "${r.order.status}", not ready.` };
+  if (r.changed) await trackStage("delivered", r.order.draftId, r.order.stripe.livemode ? "live" : "test");
   return { ok: true, token };
 }
 

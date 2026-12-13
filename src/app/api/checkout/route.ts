@@ -1,10 +1,11 @@
 import { z } from "zod";
+import { trackStage } from "@/lib/analytics";
 import { CONSENT_VERSION } from "@/lib/consent";
 import { guard } from "@/lib/guard";
 import type Stripe from "stripe";
 import { BRAND, MOVIE, onSale } from "@/lib/offers";
 import { DRAFT_ID, type Order, PAID, getOrder, orderForDraft, orderNumber, updateOrder } from "@/lib/orders";
-import { CLOSED_NOTE, sales } from "@/lib/sales";
+import { CLOSED_NOTE, liveMode, sales } from "@/lib/sales";
 import { isRef } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { siteUrl, stripe } from "@/lib/stripe";
@@ -194,7 +195,9 @@ export async function POST(request: Request) {
       },
       CONSENT_VERSION,
     );
-    return Response.json(await openSession(order, siteUrl(request)));
+    const reply = await openSession(order, siteUrl(request));
+    await trackStage("checkout", o.draftId, liveMode() ? "live" : "test"); // anonymous: a keyed hash of the draft id
+    return Response.json(reply);
   } catch (e) {
     console.error("checkout failed", e);
     return Response.json({ error: "Checkout is unavailable right now. Please try again." }, { status: 502 });

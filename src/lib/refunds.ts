@@ -1,7 +1,9 @@
 import "server-only";
+import { trackRefund } from "@/lib/analytics";
 import { usd } from "@/lib/offers";
 import { PAID, type Order, updateOrder, withEmail } from "@/lib/orders";
 import { revokeDeliveryLink } from "@/lib/privacy";
+import { liveMode } from "@/lib/sales";
 import { stripe } from "@/lib/stripe";
 
 // Task 07: refunds. The team clicks "Refund" on the desk; Stripe does the refund; its webhook events
@@ -16,7 +18,17 @@ import { stripe } from "@/lib/stripe";
 const STALE_MS = 60_000;
 const stripeCode = (e: unknown) => (e as { statusCode?: number }).statusCode ?? 0;
 
-export type RefundView = { id: string; amount: number; currency: string; status: string | null };
+export type RefundView = {
+  id: string;
+  amount: number;
+  currency: string;
+  status: string | null;
+  /** The payment refunded: a refund of a duplicate payment doesn't count toward the movie's own refund. */
+  paymentIntent?: string;
+  /** Stripe's creation time (seconds) and mode, for analytics (task 08). */
+  created?: number;
+  livemode?: boolean;
+};
 
 export type RefundResult = { ok: true; status: string; already?: boolean } | { ok: false; error: string };
 
@@ -52,7 +64,7 @@ export async function refundOrder(orderId: string, reason = "", now = Date.now()
     await updateOrder(orderId, (o) =>
       o.refundRequest?.attempt === attempt ? { ...o, refundRequest: { ...o.refundRequest, status: "sent", refundId: r.id, error: "" } } : null,
     );
-    await recordRefund(orderId, { id: r.id, amount: r.amount, currency: r.currency, status: r.status });
+    await recordRefund(orderId, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: claim.order.stripe.paymentIntent, created: r.created, livemode: liveMode() });
     return { ok: true, status: r.status ?? "pending" };
   } catch (e) {
     const code = stripeCode(e);
@@ -72,19 +84,28 @@ export async function refundOrder(orderId: string, reason = "", now = Date.now()
 export async function recordRefund(orderId: string, r: RefundView): Promise<Order | null> {
   const at = new Date().toISOString();
   const status = r.status ?? "pending";
+  let succeededNow = false;
   const res = await updateOrder(orderId, (o) => {
+    succeededNow = false;
     const prev = o.refunds?.find((x) => x.id === r.id);
     if (prev && prev.status === status && prev.amountCents === r.amount) return null;
-    const refunds = [...(o.refunds ?? []).filter((x) => x.id !== r.id), { id: r.id, amountCents: r.amount, currency: r.currency, status, at: prev?.at ?? at }];
+    // A refund of a duplicate payment (another session that also took money) gives back that payment, not the movie.
+    const duplicate = !!r.paymentIntent && !!o.stripe.paymentIntent && r.paymentIntent !== o.stripe.paymentIntent;
+    const entry = { id: r.id, amountCents: r.amount, currency: r.currency, status, at: prev?.at ?? at, ...(duplicate || prev?.duplicate ? { duplicate: true } : {}) };
+    const refunds = [...(o.refunds ?? []).filter((x) => x.id !== r.id), entry];
     let next: Order = { ...o, refunds };
     if (status === "succeeded" && prev?.status !== "succeeded") {
-      const back = refunds.filter((x) => x.status === "succeeded").reduce((sum, x) => sum + x.amountCents, 0);
-      const full = back >= o.amountCents;
+      succeededNow = true;
+      const back = refunds.filter((x) => x.status === "succeeded" && !x.duplicate).reduce((sum, x) => sum + x.amountCents, 0);
+      const full = !entry.duplicate && back >= o.amountCents;
       next = {
         ...next,
         status: full ? "refunded" : o.status,
         outbox: withEmail(next, "customer-refunded", `customer-refunded:${r.id}`),
-        history: [...o.history, { at, status: full ? "refunded" : o.status, note: `refund ${r.id}: ${usd(r.amount)} back to the family${full ? " (in full)" : ""}` }],
+        history: [
+          ...o.history,
+          { at, status: full ? "refunded" : o.status, note: `refund ${r.id}: ${usd(r.amount)} back to the family${entry.duplicate ? " (duplicate payment)" : full ? " (in full)" : ""}` },
+        ],
       };
     }
     if ((status === "failed" || status === "canceled") && prev?.status !== status) {
@@ -99,6 +120,17 @@ export async function recordRefund(orderId: string, r: RefundView): Promise<Orde
   });
   // movieForToken already refuses a refunded order; this also retires the link itself.
   if (res?.changed && res.order.status === "refunded") await revokeDeliveryLink(orderId).catch((e) => console.error(`order ${orderId}: revoke`, e));
+  if (res?.changed && succeededNow) {
+    await trackRefund({
+      id: r.id,
+      amountCents: r.amount,
+      currency: r.currency,
+      at: (r.created ?? Date.now() / 1000) * 1000,
+      mode: (r.livemode ?? res.order.stripe.livemode ?? liveMode()) ? "live" : "test",
+      draftId: res.order.draftId,
+      full: res.order.status === "refunded",
+    });
+  }
   return res?.order ?? null;
 }
 
