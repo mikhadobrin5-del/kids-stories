@@ -19,6 +19,7 @@ export const LIMITS = {
   film: 16, // 10-second shots for the studio cut (6 scenes, plus re-animating the ones that drift)
   voice: 12, // narration for a studio cut (one call narrates every scene)
   music: 3, // composing a story's soundtrack (done once per story, then pinned in stories.ts)
+  check: 80, // face check of a painted scene (a preview checks 5–6, plus retakes)
   checkout: 30,
 } as const;
 

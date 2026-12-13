@@ -3,9 +3,9 @@ import { OFFERS, formatUsd, perMovie } from "@/lib/offers";
 import { STORIES } from "@/lib/stories";
 
 const STEPS = [
-  { icon: "🗺️", title: "Pick an adventure", text: "Space, the deep blue sea, or a valley of friendly dinosaurs." },
-  { icon: "📸", title: "Add one photo", text: "A clear, front-facing photo is all it takes. No account needed." },
-  { icon: "✨", title: "Meet the hero", text: "In about two minutes, see your child's character, 5 movie scenes and a trailer." },
+  { icon: "🗺️", title: "Pick an adventure", text: "Christmas with Santa, space, the deep blue sea, or a valley of friendly dinosaurs." },
+  { icon: "📸", title: "Add a few photos", text: "A close-up, a smile and a full-length photo give the best likeness. No account needed." },
+  { icon: "✨", title: "Meet the hero", text: "In about two minutes, see your child as the hero, the movie's scenes and a trailer." },
   { icon: "🍿", title: "Get the full movie", text: "Love it? The narrated movie with music arrives by email within 48 hours." },
 ];
 
@@ -86,9 +86,14 @@ export default function Home() {
                   className={`absolute ${pos} w-[56%] animate-float overflow-hidden rounded-[1.75rem] bg-gradient-to-br ${s.theme} p-3 shadow-2xl shadow-black/20 ring-4 ring-white`}
                   style={{ animationDelay: `${i * 0.8}s` }}
                 >
-                  <div className="relative grid aspect-[3/4] place-items-center rounded-2xl bg-white/10">
-                    <span className="text-7xl drop-shadow-lg sm:text-8xl">{s.cover}</span>
-                    {s.sparkles.slice(0, 3).map((e, j) => (
+                  <div className="relative grid aspect-[3/4] place-items-center overflow-hidden rounded-2xl bg-white/10">
+                    {s.image ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={s.image} alt="" className="absolute inset-0 h-full w-full object-cover" />
+                    ) : (
+                      <span className="text-7xl drop-shadow-lg sm:text-8xl">{s.cover}</span>
+                    )}
+                    {s.sparkles.slice(0, s.image ? 0 : 3).map((e, j) => (
                       <span
                         key={j}
                         className="absolute animate-twinkle text-xl"
@@ -120,9 +125,21 @@ export default function Home() {
               href={`/create/${s.slug}`}
               className="card group overflow-hidden transition duration-300 hover:-translate-y-1 hover:shadow-xl active:scale-[0.99]"
             >
-              <div className={`relative grid aspect-[16/10] place-items-center bg-gradient-to-br ${s.theme}`}>
-                <span className="text-7xl drop-shadow-xl transition duration-300 group-hover:scale-110">{s.cover}</span>
-                {s.sparkles.map((e, j) => (
+              <div
+                className={`relative grid place-items-center overflow-hidden bg-gradient-to-br ${s.theme} ${s.image ? "aspect-[4/5]" : "aspect-[16/10]"}`}
+              >
+                {s.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={s.image}
+                    alt={`${s.title}: a child as the hero`}
+                    loading="lazy"
+                    className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                  />
+                ) : (
+                  <span className="text-7xl drop-shadow-xl transition duration-300 group-hover:scale-110">{s.cover}</span>
+                )}
+                {s.sparkles.slice(0, s.image ? 0 : 4).map((e, j) => (
                   <span
                     key={j}
                     className="absolute animate-twinkle text-lg"

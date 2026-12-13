@@ -23,7 +23,9 @@ const IDENTITY =
   "Preserve this exact child's identity so the family instantly recognizes them: same face shape and proportions, " +
   "same eye shape and the SAME EYE COLOUR as in the photos, same eyebrows, nose, lips, smile, teeth and ears, " +
   "same skin tone, freckles and birthmarks, same hair colour, hair length, texture and hairstyle, same apparent age and build. " +
-  "Do not beautify or idealize, do not enlarge the eyes, do not change the eye colour or hair, do not age the child up or down.";
+  "Do not beautify or idealize, do not enlarge the eyes, do not change the eye colour or hair, do not age the child up or down. " +
+  // A wide-open laugh or any face the photos don't show makes the model invent a new face.
+  "Keep the child's expression close to the photos: a natural, gentle smile; no wide-open laughing or shouting mouth, no grimaces.";
 
 const STYLE: Record<Look, string> = {
   real:
@@ -81,6 +83,40 @@ export function scenePrompt(scene: string, outfit: string, look: Look, photos: n
     "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
     `${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
+}
+
+// The story's poster on the site: one vertical frame of the hero in the story's world.
+export function posterPrompt(scene: string, outfit: string, look: Look, photos: number, age: number | null = null): string {
+  const real = photos > 1 ? `Images 2 to ${photos + 1} are real photos` : "Image 2 is a real photo";
+  return (
+    "Image 1 is the hero's approved movie portrait (use it for the face, hair and overall look, but NOT for the clothes). " +
+    `${real} of the same child: match the face to the real photo${photos > 1 ? "s" : ""} exactly. ` +
+    `Render the vertical poster image for their movie: ${scene}. ` +
+    `The hero wears ${outfit}. Do not reuse the clothes from the portrait or the photos. ` +
+    "The hero is the clear centre of the poster, seen from the knees up, face turned to the camera with a happy smile; " +
+    "the world around them is rich and magical. No text, no title, no letters. " +
+    `${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
+  );
+}
+
+// Face check for painted scenes: a vision model compares the frame with the real photos.
+export const CHECK_MODEL = process.env.FAL_CHECK_MODEL || "openrouter/router/vision";
+/** Scenes scoring below this are repainted once before the family sees them. */
+const FACE_PASS = 6;
+export const facePasses = (score: number | null) => score === null || score >= FACE_PASS;
+
+export const FACE_CHECK_PROMPT = (photos: number) =>
+  `The first ${photos > 1 ? `${photos} images are real photos` : "image is a real photo"} of one young child. ` +
+  "The LAST image is a frame from an AI-painted movie that is meant to star this same child; the clothes, setting, lighting and pose are meant to differ. " +
+  "Judge only the child's face and head: would the parents instantly recognise their own child in the last image? " +
+  "Compare face shape and width, eyes and eye colour, eyebrows, nose, mouth and teeth, ears, hair colour, hairline and hairstyle, and apparent age. " +
+  "Score from 0 to 10: 10 = unmistakably the same child, 7 = clearly the same child, 5 = could be a sibling, 3 = a different child who looks similar, 0 = a different child. " +
+  'Answer with JSON only, like {"score": 7, "why": "nose and hair match, face a bit wider"}.';
+
+export function parseFaceScore(text: string): number | null {
+  const m = /"score"\s*:\s*(\d+(?:\.\d+)?)/.exec(text) ?? /\b(\d+(?:\.\d+)?)\s*\/\s*10\b/.exec(text);
+  const n = m ? Number(m[1]) : NaN;
+  return Number.isFinite(n) && n >= 0 && n <= 10 ? n : null;
 }
 
 // Narration and music for the studio cut (both ElevenLabs on fal).

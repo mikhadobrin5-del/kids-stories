@@ -34,7 +34,16 @@ export default async function CreatePage(props: PageProps<"/create/[story]">) {
           </span>
         ))}
         <div className="relative flex items-center gap-4">
-          <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-white/20 text-4xl backdrop-blur">{story.cover}</span>
+          {story.image ? (
+            // eslint-disable-next-line @next/next/no-img-element
+            <img
+              src={story.image}
+              alt=""
+              className="h-20 w-16 shrink-0 rounded-2xl object-cover shadow-lg ring-2 ring-white/60 sm:h-24 sm:w-20"
+            />
+          ) : (
+            <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-white/20 text-4xl backdrop-blur">{story.cover}</span>
+          )}
           <div>
             <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">Free personalized preview</p>
             <h1 className="font-display text-2xl leading-tight font-bold sm:text-3xl">{story.title}</h1>
