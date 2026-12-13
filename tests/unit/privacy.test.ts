@@ -298,6 +298,7 @@ describe("erasing an order (task 06)", () => {
       set: (k, v, o) => base.set(k, v, o),
       del: (k) => base.del(k),
       incrBy: (k, by, t) => base.incrBy(k, by, t),
+      apply: (st) => base.apply(st),
       cas: async (k, e, n) => {
         const hook = k.startsWith("order:") ? before : null;
         if (hook) {

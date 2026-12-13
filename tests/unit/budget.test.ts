@@ -69,6 +69,7 @@ describe("daily budget (task 01)", () => {
       set: (k, v, o) => shared.set(k, v, o),
       del: (k) => shared.del(k),
       cas: (k, e, n) => shared.cas(k, e, n),
+      apply: (st) => shared.apply(st),
     };
     setKvForTests(flaky);
     vi.spyOn(console, "error").mockImplementation(() => undefined);
@@ -95,6 +96,7 @@ describe("daily budget (task 01)", () => {
       set: () => Promise.reject(new Error("down")),
       del: () => Promise.reject(new Error("down")),
       cas: () => Promise.reject(new Error("down")),
+      apply: () => Promise.reject(new Error("down")),
     };
     setKvForTests(broken);
     vi.spyOn(console, "error").mockImplementation(() => undefined);

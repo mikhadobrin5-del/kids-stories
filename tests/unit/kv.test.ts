@@ -18,6 +18,27 @@ describe("MemoryKv", () => {
   });
 });
 
+describe("apply (atomic counted-once steps)", () => {
+  const steps = [
+    { once: { key: "counted:x", value: "1", ttlSeconds: 60 }, incr: [{ key: "c:a", by: 5, ttlSeconds: 600 }, { key: "c:n", by: 1, ttlSeconds: 600 }] },
+    { incr: [{ key: "c:cost", by: -2, ttlSeconds: 600 }] },
+  ];
+  it("MemoryKv runs a marked step once and an unmarked one every time", async () => {
+    const kv = new MemoryKv();
+    expect(await kv.apply(steps)).toEqual([true, true]);
+    expect(await kv.apply(steps)).toEqual([false, true]);
+    expect([await kv.get("c:a"), await kv.get("c:n"), await kv.get("c:cost"), await kv.get("counted:x")]).toEqual(["5", "1", "-4", "1"]);
+  });
+  it("RestKv sends one script with every key and its arguments", async () => {
+    const fetcher = vi.fn(async () => Response.json([{ result: [1, 0] }]));
+    const kv = new RestKv("https://kv.test", "tok", fetcher as unknown as typeof fetch);
+    expect(await kv.apply(steps)).toEqual([true, false]);
+    const [cmd] = JSON.parse(String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as string[][];
+    expect(cmd[0]).toBe("EVAL");
+    expect(cmd.slice(2)).toEqual(["4", "counted:x", "c:a", "c:n", "c:cost", "2", "1", "1", "60", "2", "5", "600", "1", "600", "0", "1", "-2", "600"]);
+  });
+});
+
 describe("RestKv", () => {
   it("speaks the Upstash pipeline API and keeps the first TTL of a counter", async () => {
     const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {

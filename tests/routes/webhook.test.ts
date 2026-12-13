@@ -101,6 +101,7 @@ describe("Stripe webhook (task 04, Q05)", () => {
       incrBy: store.incrBy.bind(store),
       del: store.del.bind(store),
       cas: (k: string, x: string | null, y: string) => (k === "orders:paid" ? Promise.reject(new Error("down")) : store.cas(k, x, y)),
+      apply: store.apply.bind(store),
     });
     expect((await send(e)).status).toBe(500);
     expect(await status()).toBe("paid"); // the payment itself is recorded
@@ -236,7 +237,7 @@ describe("Stripe webhook (task 04, Q05)", () => {
   it("answers 500 when the store fails, and the retry then succeeds", async () => {
     const e = event("checkout.session.completed", session());
     const failing: Kv = { ...store, shared: true, get: () => Promise.reject(new Error("down")) } as unknown as Kv;
-    setKvForTests({ shared: true, get: (k: string) => (k.startsWith("stripe-event:") ? store.get(k) : failing.get(k)), set: store.set.bind(store), incrBy: store.incrBy.bind(store), del: store.del.bind(store), cas: store.cas.bind(store) });
+    setKvForTests({ shared: true, get: (k: string) => (k.startsWith("stripe-event:") ? store.get(k) : failing.get(k)), set: store.set.bind(store), incrBy: store.incrBy.bind(store), del: store.del.bind(store), cas: store.cas.bind(store), apply: store.apply.bind(store) });
     const r = await send(e);
     expect(r.status).toBe(500);
     setKvForTests(store);

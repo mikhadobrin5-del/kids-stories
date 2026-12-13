@@ -7,10 +7,12 @@ import { type OrderContent, getOrder, indexPayment, itemKey, orderForDraft, tran
 // counts calls; webhook events are signed with the real library; Resend is a fake that records every send.
 
 const refunds = vi.hoisted(() => ({ create: vi.fn() }));
+const pis = vi.hoisted(() => ({ metadata: {} as Record<string, Record<string, string>> }));
 vi.mock("@/lib/stripe", async () => {
   const { default: Real } = await import("stripe");
   const real = new Real("sk_test_x");
-  return { stripe: () => ({ webhooks: real.webhooks, refunds, checkout: { sessions: {} } }) };
+  const paymentIntents = { retrieve: async (pi: string) => ({ id: pi, metadata: pis.metadata[pi] ?? {} }) };
+  return { stripe: () => ({ webhooks: real.webhooks, refunds, paymentIntents, checkout: { sessions: {} } }) };
 });
 const sent = vi.hoisted(() => [] as { to: string; subject: string; text: string; key: string }[]);
 vi.mock("resend", () => ({
@@ -61,6 +63,7 @@ beforeEach(async () => {
   vi.stubEnv("NEXT_PUBLIC_SITE_URL", "https://site.test");
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   sent.length = 0;
+  pis.metadata = {};
   refunds.create.mockReset();
   refunds.create.mockImplementation(async (p: { payment_intent: string }, o: { idempotencyKey: string }) => ({
     id: `re_${o.idempotencyKey.split(":").pop()}`,
@@ -244,6 +247,27 @@ describe("refunds (task 07, Q07)", () => {
     o = (await getOrder(id))!;
     expect(o.refunds!.find((x) => x.id === "re_a")!.status).toBe("failed");
     expect(await keys()).toContain("studio-refund-failed:re_a");
+  });
+
+  it("a refund or dispute that arrives before its payment's event waits for it instead of being dropped (Codex review, stage 4)", async () => {
+    const { id: late } = await orderForDraft("fedcba9876543210fedc", content, "v1"); // checkout event still on its way
+    pis.metadata = { pi_late: { order_id: late } }; // set on the PaymentIntent at checkout
+    const dash = { object: "refund", id: "re_early", amount: 3900, currency: "usd", status: "succeeded", payment_intent: "pi_late", metadata: {} };
+    const early = JSON.stringify({ id: "evt_early", object: "event", type: "refund.created", livemode: false, created: 1, data: { object: dash } });
+    const send = (payload: string) =>
+      webhook(new Request("https://site.test/api/stripe/webhook", { method: "POST", headers: { "stripe-signature": signer.webhooks.generateTestHeaderString({ payload, secret: SECRET }) }, body: payload }));
+    expect((await send(early)).status).toBe(500); // Stripe will send it again
+    const dp = { object: "dispute", id: "dp_early", amount: 3900, currency: "usd", status: "needs_response", reason: "fraudulent", payment_intent: "pi_late", metadata: {} };
+    expect((await signed("charge.dispute.created", dp)).status).toBe(500);
+    const before = (await getOrder(late))!;
+    expect([before.status, before.refunds ?? [], before.disputes ?? []]).toEqual(["checkout", [], []]);
+    const paid = { object: "checkout.session", id: "cs_late", mode: "payment", amount_total: 3900, currency: "usd", payment_status: "paid", payment_intent: "pi_late", livemode: false, metadata: { order_id: late }, client_reference_id: late };
+    expect((await signed("checkout.session.completed", paid)).status).toBe(200);
+    expect((await send(early)).status).toBe(200); // the retry
+    expect((await signed("charge.dispute.created", dp)).status).toBe(200);
+    const o = (await getOrder(late))!;
+    expect(o.status).toBe("refunded"); // not "paid" with a refunded payment
+    expect(o.disputes).toEqual([expect.objectContaining({ id: "dp_early" })]);
   });
 
   it("ignores refunds of payments that aren't ours", async () => {

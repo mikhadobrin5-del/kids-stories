@@ -162,7 +162,7 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   serves the master the team approved (`production.approved`); a redo's new master stays private until approved.
 - **Real money needs private storage**: the sales gate stays closed (`no_private_storage`) with live Stripe keys and
   no B2. Sandbox testing works without it.
-- **Analytics**: none yet (task 08); child identifiers must never reach it.
+- **Analytics** (task 08): anonymous daily counters only; child identifiers never reach it (see below).
 
 **Still open (TASKS 06):** B2 keys in Vercel; the B2 lifecycle rule for `orders/` (12 months); fal early deletion
 (`X-Fal-Store-IO` / object lifecycle headers, untested); legal review of the wording (COPPA, PIPEDA).
@@ -240,10 +240,14 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   click while one is in flight does nothing; a click whose answer from Stripe was lost is retried after a minute with
   the same key (same refund); only a refusal (4xx other than 409/429) or a `failed` refund lets a new attempt start.
 - **Stripe is the truth**: `refund.created/updated/failed` and `charge.dispute.created/updated/closed` webhooks record
-  refunds and disputes on the order, idempotently by id and status. Our refunds carry the order id; refunds made in the
-  Stripe dashboard are found through `payment-order:<payment_intent>`, written by the paid webhook. A succeeded refund
+  refunds and disputes on the order, idempotently by id and status. A refund's status only moves forward
+  (`requires_action` → `pending` → `succeeded` → `failed`/`canceled`): a late event that would move it back is ignored.
+  Our refunds carry the order id; refunds made in the Stripe dashboard are found through `payment-order:<payment_intent>`,
+  written by the paid webhook, or else the order id on the PaymentIntent. A refund or dispute whose payment's
+  checkout event hasn't been handled yet answers 500, so Stripe sends it again after the payment. A succeeded refund
   emails the family; when the whole amount is back the order is `refunded`, production stops and the movie link
-  dies (`movieForToken` refuses refunded orders, the token is revoked). A failed refund and a new dispute alert the
+  dies (`movieForToken` refuses refunded orders, the token is revoked). A result collected after a refund stays on
+  record but never puts the order back up for approval, and no new job is submitted for it. A failed refund and a new dispute alert the
   team (`studio-refund-failed`, `studio-dispute`). Amounts and Stripe ids stay after an erase (accounting).
 - The Stripe webhook endpoint must subscribe to these events too (Sandbox setup).
 
@@ -261,9 +265,13 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 - **Exactly once**: a payment counts once per paying session (`counted:paid:<session>`, a duplicate payment counts
   too: Stripe has that money), a refund once when it reaches `succeeded` (`counted:refund:<id>`), on the day Stripe
   created it. A refund of a duplicate payment is recorded on the order as `duplicate` and never refunds the movie.
+  Each count and its marker are written in one atomic step (`kv().apply`, one Redis script), so a marker never exists
+  without its counters. Counting a payment or refund throws on a store failure: the webhook answers 500, Stripe
+  sends the event again, and the retry counts it once.
 - **Reconciliation** (desk "Check against Stripe", `GET /api/studio/report?day=&reconcile=1`): succeeded charges and
-  refunds Stripe created that UTC day, limited to payments of our orders (`payment-order:<pi>`), summed per currency
-  and compared with our counters. Known edge: a bank payment confirmed days later counts on its confirmation day
+  refunds Stripe created that UTC day, limited to payments of our orders (`payment-order:<pi>`, or an order id of ours
+  on the PaymentIntent, so a payment whose webhook never arrived shows up as a mismatch), summed per currency and
+  compared with our counters. Known edge: a bank payment confirmed days later counts on its confirmation day
   with us and on its creation day at Stripe.
 
 ## Production of paid orders (task 05)

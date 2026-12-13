@@ -74,6 +74,7 @@ describe("order lists (Codex review, stage 3)", () => {
       del: (k) => store.del(k),
       incrBy: (k, b, t) => store.incrBy(k, b, t),
       cas: (k, e, n) => (k === "orders:index" && refuse ? Promise.reject(new Error("store down")) : store.cas(k, e, n)),
+      apply: (st) => store.apply(st),
     });
     const { id } = await orderForDraft(draft, content, "v1"); // the order is saved even though the list write failed
     expect((await listOrderIds("all")).ids).toEqual([]);

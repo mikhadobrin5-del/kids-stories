@@ -6,7 +6,7 @@ import { type OrderContent, orderForDraft } from "@/lib/orders";
 // Task 08: anonymous analytics and reconciliation with Stripe. Webhook events are signed with the real library;
 // Stripe's lists (charges, refunds) are fakes.
 
-const lists = vi.hoisted(() => ({ charges: [] as Record<string, unknown>[], refunds: [] as Record<string, unknown>[] }));
+const lists = vi.hoisted(() => ({ charges: [] as Record<string, unknown>[], refunds: [] as Record<string, unknown>[], pis: {} as Record<string, Record<string, string>> }));
 vi.mock("@/lib/stripe", async () => {
   const { default: Real } = await import("stripe");
   const real = new Real("sk_test_x");
@@ -18,6 +18,7 @@ vi.mock("@/lib/stripe", async () => {
       webhooks: real.webhooks,
       charges: { list: (p: { created: { gte: number; lt: number } }) => page(lists.charges, p.created) },
       refunds: { list: (p: { created: { gte: number; lt: number } }) => page(lists.refunds, p.created), create: vi.fn() },
+      paymentIntents: { retrieve: async (pi: string) => ({ id: pi, metadata: lists.pis[pi] ?? {} }) },
       checkout: { sessions: {} },
     }),
   };
@@ -58,6 +59,7 @@ beforeEach(async () => {
   vi.spyOn(console, "error").mockImplementation(() => undefined);
   lists.charges.length = 0;
   lists.refunds.length = 0;
+  lists.pis = {};
   id = (await orderForDraft(DRAFT, content, "v1")).id;
 });
 afterEach(() => {
@@ -165,19 +167,47 @@ describe("reconciliation with Stripe (task 08)", () => {
     expect(r.rows).toEqual([{ currency: "usd", ours: { paidCents: 3900, refundedCents: 1000 }, stripe: { paidCents: 3900, refundedCents: 1000 }, match: true }]);
   });
 
-  it("flags a payment Stripe has and we never counted, and a currency we don't sell in", async () => {
+  it("flags a payment whose webhook never arrived, and a currency we don't sell in (Codex review, stage 4)", async () => {
     await signed("checkout.session.completed", session());
-    const { indexPayment } = await import("@/lib/orders");
-    await indexPayment("pi_lost", id); // e.g. a webhook that never arrived
+    const { id: lost } = await orderForDraft("fedcba9876543210fedc", content, "v1"); // its checkout event never came
+    lists.pis = { pi_cad: { order_id: lost }, pi_else: { order_id: "ord_not_ours" } };
     lists.charges.push(
-      { id: "ch_1", paid: true, status: "succeeded", amount: 3900, currency: "usd", payment_intent: "pi_1", created },
-      { id: "ch_2", paid: true, status: "succeeded", amount: 3900, currency: "usd", payment_intent: "pi_lost", created },
-      { id: "ch_3", paid: true, status: "succeeded", amount: 4900, currency: "cad", payment_intent: "pi_lost", created },
+      { id: "ch_1", paid: true, status: "succeeded", amount: 3900, currency: "usd", payment_intent: { id: "pi_1", metadata: { order_id: id } }, created },
+      // Not in our index: found by the order id on its PaymentIntent (expanded in the list, or fetched).
+      { id: "ch_2", paid: true, status: "succeeded", amount: 3900, currency: "usd", payment_intent: { id: "pi_lost", metadata: { order_id: lost } }, created },
+      { id: "ch_3", paid: true, status: "succeeded", amount: 4900, currency: "cad", payment_intent: "pi_cad", created },
+      { id: "ch_4", paid: true, status: "succeeded", amount: 999, currency: "usd", payment_intent: "pi_else", created }, // someone else's order id
     );
     const r = await reconcile(DAY);
     expect(r.match).toBe(false);
     expect(r.rows.find((x) => x.currency === "usd")).toMatchObject({ ours: { paidCents: 3900 }, stripe: { paidCents: 7800 }, match: false });
     expect(r.rows.find((x) => x.currency === "cad")).toMatchObject({ ours: { paidCents: 0 }, stripe: { paidCents: 4900 }, match: false });
+  });
+
+  it("a payment or refund that couldn't be counted fails the event, and Stripe's retry counts it once (Codex review, stage 4)", async () => {
+    // The first write of the payment counters and the first of the refund counters fail, as a Redis hiccup would.
+    const failed = new Set<string>();
+    const money = (k: string) => /^stats:test:[^:]+:(paid|refunded):/.exec(k)?.[1];
+    const once = (k: string | undefined) => !!k && !failed.has(k) && !!failed.add(k);
+    setKvForTests({
+      shared: false,
+      get: (k) => store.get(k),
+      set: (k, v, o) => store.set(k, v, o),
+      del: (k) => store.del(k),
+      cas: (k, e, x) => store.cas(k, e, x),
+      incrBy: (k, b, t) => (once(money(k)) ? Promise.reject(new Error("down")) : store.incrBy(k, b, t)),
+      apply: (st) => (once(st.flatMap((x) => x.incr.map((i) => money(i.key))).find(Boolean)) ? Promise.reject(new Error("down")) : store.apply(st)),
+    });
+    const paid = JSON.stringify({ id: "evt_pay", object: "event", type: "checkout.session.completed", livemode: false, created: Math.floor(T / 1000), data: { object: session() } });
+    const send = (payload: string) =>
+      webhook(new Request("https://site.test/api/stripe/webhook", { method: "POST", headers: { "stripe-signature": signer.webhooks.generateTestHeaderString({ payload, secret: SECRET }) }, body: payload }));
+    expect((await send(paid)).status).toBe(500); // not acknowledged: Stripe sends it again
+    expect((await send(paid)).status).toBe(200);
+    const refunded = JSON.stringify({ id: "evt_ref", object: "event", type: "refund.created", livemode: false, created: Math.floor(T / 1000), data: { object: refund() } });
+    expect((await send(refunded)).status).toBe(500);
+    expect((await send(refunded)).status).toBe(200);
+    expect((await send(refunded)).status).toBe(200); // a third delivery (already handled) changes nothing
+    expect((await dayReport(DAY, "test")).money.usd).toEqual({ paidCents: 3900, payments: 1, refundedCents: 3900, refunds: 1 });
   });
 
   it("the report endpoint needs the studio key", async () => {

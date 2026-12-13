@@ -68,8 +68,11 @@ export async function refundOrder(orderId: string, reason = "", now = Date.now()
     );
     await updateOrder(orderId, (o) =>
       o.refundRequest?.attempt === attempt ? { ...o, refundRequest: { ...o.refundRequest, status: "sent", refundId: r.id, error: "" } } : null,
+    ).catch((e) => console.error(`order ${orderId}: refund ${r.id} sent, not marked`, e)); // the webhook records it too
+    // Stripe has the refund: recording it here is a head start on its webhook, which records it anyway.
+    await recordRefund(orderId, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: claim.order.stripe.paymentIntent, created: r.created, livemode: liveMode() }).catch(
+      (e) => console.error(`order ${orderId}: recording refund ${r.id} failed, the webhook will`, e),
     );
-    await recordRefund(orderId, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: claim.order.stripe.paymentIntent, created: r.created, livemode: liveMode() });
     return { ok: true, status: r.status ?? "pending" };
   } catch (e) {
     const code = stripeCode(e);
@@ -84,14 +87,13 @@ export async function refundOrder(orderId: string, reason = "", now = Date.now()
 
 /**
  * Records a refund as Stripe reports it (idempotent by refund id and status). A refund that succeeds emails the
- * family; one that fails alerts the team; once the whole amount is back, the order is "refunded".
+ * family; one that fails alerts the team; once the whole amount is back, the order is "refunded". Throws if the
+ * store fails, so the webhook fails and Stripe retries.
  */
 export async function recordRefund(orderId: string, r: RefundView): Promise<Order | null> {
   const at = new Date().toISOString();
   const status = r.status ?? "pending";
-  let succeededNow = false;
   const res = await updateOrder(orderId, (o) => {
-    succeededNow = false;
     const prev = o.refunds?.find((x) => x.id === r.id);
     if (prev && stage(status) < stage(prev.status)) return null; // a stale event (Codex review, stage 4)
     if (prev && stage(status) === stage(prev.status) && (prev.status !== status || prev.amountCents === r.amount)) return null; // nothing new
@@ -101,7 +103,6 @@ export async function recordRefund(orderId: string, r: RefundView): Promise<Orde
     const refunds = [...(o.refunds ?? []).filter((x) => x.id !== r.id), entry];
     let next: Order = { ...o, refunds };
     if (status === "succeeded" && prev?.status !== "succeeded") {
-      succeededNow = true;
       const back = refunds.filter((x) => x.status === "succeeded" && !x.duplicate).reduce((sum, x) => sum + x.amountCents, 0);
       const full = !entry.duplicate && back >= o.amountCents;
       next = {
@@ -126,7 +127,8 @@ export async function recordRefund(orderId: string, r: RefundView): Promise<Orde
   });
   // movieForToken already refuses a refunded order; this also retires the link itself.
   if (res?.changed && res.order.status === "refunded") await revokeDeliveryLink(orderId).catch((e) => console.error(`order ${orderId}: revoke`, e));
-  if (res?.changed && succeededNow) {
+  // Counted once by its own marker, so a retried event (after a store failure here) still gets counted.
+  if (res && res.order.refunds?.find((x) => x.id === r.id)?.status === "succeeded") {
     await trackRefund({
       id: r.id,
       amountCents: r.amount,

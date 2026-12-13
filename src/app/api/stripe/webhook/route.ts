@@ -41,7 +41,8 @@ export async function POST(request: Request) {
   try {
     outcome = await handle(event);
   } catch (e) {
-    console.error("webhook failed", event.id, event.type, e);
+    if (e instanceof NotYet) console.error("webhook deferred", event.id, event.type, e.message);
+    else console.error("webhook failed", event.id, event.type, e);
     return new Response("temporary failure", { status: 500 }); // Stripe retries
   }
   // Remember the event only once it has been handled, so a failure above is retried rather than skipped.
@@ -73,15 +74,26 @@ async function handle(event: Stripe.Event): Promise<Outcome> {
 
 const idOf = (x: string | { id: string } | null | undefined) => (typeof x === "string" ? x : (x?.id ?? ""));
 
-/** Our refunds carry the order id; one made in the Stripe dashboard is found through its payment. */
-async function orderFor(metadata: Stripe.Metadata | null | undefined, paymentIntent: string): Promise<string> {
-  return metadata?.order_id || (await orderIdForPayment(paymentIntent));
+/** Thrown for an event that is ours but can't be applied yet: the webhook answers 500, so Stripe sends it again. */
+class NotYet extends Error {}
+
+/**
+ * The order a refund or dispute belongs to. Our refunds carry the order id; one made in the Stripe dashboard is
+ * found through its payment: our index, or else the order id we put on the PaymentIntent at checkout. If the
+ * payment's own checkout event hasn't been handled yet (events can arrive in any order), the refund or dispute
+ * waits for it — Stripe retries — instead of being dropped as "not ours" (Codex review, stage 4).
+ */
+async function orderFor(metadata: Stripe.Metadata | null | undefined, pi: string): Promise<Order | null> {
+  const indexed = pi ? await orderIdForPayment(pi) : "";
+  const id = metadata?.order_id || indexed || (pi ? ((await stripe().paymentIntents.retrieve(pi)).metadata?.order_id ?? "") : "");
+  const order = id ? await getOrder(id) : null;
+  if (order && pi && !indexed && order.stripe.paymentIntent !== pi) throw new NotYet(`payment ${pi} of order ${order.id} not recorded yet`);
+  return order;
 }
 
 async function refund(r: Stripe.Refund, livemode: boolean): Promise<Outcome> {
   const pi = idOf(r.payment_intent);
-  const id = await orderFor(r.metadata, pi);
-  const order = id ? await getOrder(id) : null;
+  const order = await orderFor(r.metadata, pi);
   if (!order) return ok({ ignored: "refund of an unknown payment" });
   await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: pi, created: r.created, livemode });
   runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
@@ -89,8 +101,7 @@ async function refund(r: Stripe.Refund, livemode: boolean): Promise<Outcome> {
 }
 
 async function dispute(d: Stripe.Dispute): Promise<Outcome> {
-  const id = await orderFor(d.metadata, idOf(d.payment_intent));
-  const order = id ? await getOrder(id) : null;
+  const order = await orderFor(d.metadata, idOf(d.payment_intent));
   if (!order) return ok({ ignored: "dispute on an unknown payment" });
   await recordDispute(order.id, { id: d.id, amount: d.amount, status: d.status, reason: d.reason });
   runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
@@ -170,7 +181,8 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session, e
     dueAt: dueFrom(at),
     outbox: [...o.outbox, outboxItem("studio-new-order"), outboxItem("customer-paid")],
   }));
-  // Analytics (task 08): every paying session counts once (a duplicate too: Stripe reports that money as well).
+  // Analytics (task 08): every paying session counts once (a duplicate too: Stripe reports that money as well). If
+  // it can't be stored, the event fails and Stripe retries; the retry finds the order paid and counts it once.
   await trackPayment({ session: s.id, draftId: order.draftId, amountCents: s.amount_total ?? 0, currency: s.currency ?? order.currency, at: eventAt, mode: s.livemode ? "live" : "test" });
   if (!r.moved) {
     // Already paid. If this is a different session, the family paid twice (e.g. two open tabs): flag it for a refund.

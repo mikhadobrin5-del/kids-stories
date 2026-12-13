@@ -1,7 +1,8 @@
 import "server-only";
 import { createHmac } from "node:crypto";
-import { kv } from "@/lib/kv";
-import { DRAFT_ID, orderIdForPayment } from "@/lib/orders";
+import type Stripe from "stripe";
+import { type Incr, type Step, kv } from "@/lib/kv";
+import { DRAFT_ID, getOrder, orderIdForPayment } from "@/lib/orders";
 import { stripe } from "@/lib/stripe";
 
 // Task 08: anonymous analytics, and reconciliation of payments and refunds with Stripe.
@@ -11,7 +12,10 @@ import { stripe } from "@/lib/stripe";
 // identify a child or a parent. Test and live data never mix: every counter carries its mode — payments by Stripe's
 // own `livemode`, generation spend by the deployment (Vercel production = live, Preview and local = test).
 //
-// Analytics must never break a flow: every function here catches its own errors.
+// Every count is one atomic step with its "counted once" marker (kv().apply), so it is never half-written.
+// Analytics must never break a flow: the funnel and spend functions catch their own errors. Payments and refunds
+// are the exception: they throw, so the Stripe webhook fails and Stripe sends the event again; counting again is
+// a no-op, so the money is counted exactly once even after a failure.
 
 export type Mode = "live" | "test";
 export type Stage = "preview" | "checkout" | "paid" | "delivered" | "refunded";
@@ -42,16 +46,19 @@ async function safe(label: string, work: () => Promise<void>): Promise<void> {
   }
 }
 
-const add = (mode: Mode, day: string, metric: string, by: number) => kv().incrBy(STAT(mode, day, metric), by, TTL);
+const stat = (mode: Mode, day: string, metric: string, by: number): Incr => ({ key: STAT(mode, day, metric), by, ttlSeconds: TTL });
 
-/** A funnel reaches a stage: counted once per funnel and stage. */
-async function reach(stage: Stage, draftId: string, mode: Mode, at: number): Promise<void> {
-  if (!DRAFT_ID.test(draftId)) return;
-  const first = await kv().set(`funnel:${funnelId(draftId)}:${stage}`, dayOf(at), { onlyIfAbsent: true, ttlSeconds: FUNNEL_TTL });
-  if (first) await add(mode, dayOf(at), `funnels:${stage}`, 1);
+/** A funnel reaches a stage: counted once per funnel and stage (with any extra counters of that moment). */
+function reach(stage: Stage, draftId: string, mode: Mode, at: number, extra: Incr[] = []): Step[] {
+  if (!DRAFT_ID.test(draftId)) return [];
+  return [{ once: { key: `funnel:${funnelId(draftId)}:${stage}`, value: dayOf(at), ttlSeconds: FUNNEL_TTL }, incr: [stat(mode, dayOf(at), `funnels:${stage}`, 1), ...extra] }];
 }
 
-export const trackStage = (stage: Stage, draftId: string, mode: Mode, at = Date.now()) => safe(`stage ${stage}`, () => reach(stage, draftId, mode, at));
+export const trackStage = (stage: Stage, draftId: string, mode: Mode, at = Date.now()) =>
+  safe(`stage ${stage}`, async () => {
+    const steps = reach(stage, draftId, mode, at);
+    if (steps.length) await kv().apply(steps);
+  });
 
 /**
  * Generation spend as reserved from the daily budget (negative when a reservation is given back). With the
@@ -60,41 +67,35 @@ export const trackStage = (stage: Stage, draftId: string, mode: Mode, at = Date.
 export function trackSpend(kind: string, cents: number, draftId = "", at = Date.now(), mode = deploymentMode()): Promise<void> {
   return safe(`spend ${kind}`, async () => {
     if (!cents) return;
-    await add(mode, dayOf(at), `cost:${kind}`, cents);
-    if (!DRAFT_ID.test(draftId)) return;
-    await kv().incrBy(`funnel:${funnelId(draftId)}:cents`, cents, FUNNEL_TTL);
-    if (cents > 0) await reach("preview", draftId, mode, at);
+    const linked = DRAFT_ID.test(draftId);
+    await kv().apply([
+      { incr: [stat(mode, dayOf(at), `cost:${kind}`, cents), ...(linked ? [{ key: `funnel:${funnelId(draftId)}:cents`, by: cents, ttlSeconds: FUNNEL_TTL }] : [])] },
+      ...(cents > 0 ? reach("preview", draftId, mode, at) : []),
+    ]);
   });
 }
 
 /**
  * A payment Stripe confirmed (webhook), counted once per paying session — a duplicate payment counts too, as it is
- * real money Stripe reports. The first payment of a funnel also records what its previews cost us.
+ * real money Stripe reports. The first payment of a funnel also records what its previews cost us. Throws on a
+ * store failure, so the webhook fails and Stripe retries (Codex review, stage 4).
  */
-export function trackPayment(p: { session: string; draftId: string; amountCents: number; currency: string; at: number; mode: Mode }): Promise<void> {
-  return safe("payment", async () => {
-    if (!(await kv().set(`counted:paid:${p.session}`, "1", { onlyIfAbsent: true, ttlSeconds: TTL }))) return;
-    const day = dayOf(p.at);
-    await add(p.mode, day, `paid:${p.currency}:cents`, p.amountCents);
-    await add(p.mode, day, `paid:${p.currency}:count`, 1);
-    if (!DRAFT_ID.test(p.draftId)) return;
-    const first = await kv().set(`funnel:${funnelId(p.draftId)}:paid`, day, { onlyIfAbsent: true, ttlSeconds: FUNNEL_TTL });
-    if (!first) return;
-    await add(p.mode, day, "funnels:paid", 1);
-    const spent = Number(await kv().get(`funnel:${funnelId(p.draftId)}:cents`)) || 0;
-    await add(p.mode, day, "paid_funnel_cost_cents", spent);
-  });
+export async function trackPayment(p: { session: string; draftId: string; amountCents: number; currency: string; at: number; mode: Mode }): Promise<void> {
+  const day = dayOf(p.at);
+  const spent = DRAFT_ID.test(p.draftId) ? Number(await kv().get(`funnel:${funnelId(p.draftId)}:cents`)) || 0 : 0;
+  await kv().apply([
+    { once: { key: `counted:paid:${p.session}`, value: "1", ttlSeconds: TTL }, incr: [stat(p.mode, day, `paid:${p.currency}:cents`, p.amountCents), stat(p.mode, day, `paid:${p.currency}:count`, 1)] },
+    ...reach("paid", p.draftId, p.mode, p.at, [stat(p.mode, day, "paid_funnel_cost_cents", spent)]),
+  ]);
 }
 
-/** A refund that reached "succeeded", counted once per refund, on the day Stripe created it. */
-export function trackRefund(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode; draftId?: string; full?: boolean }): Promise<void> {
-  return safe("refund", async () => {
-    if (!(await kv().set(`counted:refund:${r.id}`, "1", { onlyIfAbsent: true, ttlSeconds: TTL }))) return;
-    const day = dayOf(r.at);
-    await add(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents);
-    await add(r.mode, day, `refunded:${r.currency}:count`, 1);
-    if (r.full && r.draftId) await reach("refunded", r.draftId, r.mode, r.at);
-  });
+/** A refund that reached "succeeded", counted once per refund, on the day Stripe created it. Throws like trackPayment. */
+export async function trackRefund(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode; draftId?: string; full?: boolean }): Promise<void> {
+  const day = dayOf(r.at);
+  await kv().apply([
+    { once: { key: `counted:refund:${r.id}`, value: "1", ttlSeconds: TTL }, incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, 1)] },
+    ...(r.full && r.draftId ? reach("refunded", r.draftId, r.mode, r.at) : []),
+  ]);
 }
 
 export type DayReport = {
@@ -142,6 +143,19 @@ export type Reconciliation = {
 const idOf = (x: string | { id: string } | null | undefined) => (typeof x === "string" ? x : (x?.id ?? ""));
 
 /**
+ * Is this payment one of our orders'? Our index knows every payment whose checkout event we handled. One whose
+ * event never reached us isn't in it, but its PaymentIntent still carries our order id (set at checkout): it counts
+ * on Stripe's side, so the missing event shows up as a mismatch (Codex review, stage 4).
+ */
+async function ours(pi: string | Stripe.PaymentIntent | null | undefined): Promise<boolean> {
+  const id = idOf(pi);
+  if (!id) return false;
+  if (await orderIdForPayment(id)) return true;
+  const meta = typeof pi === "object" && pi ? pi.metadata : (await stripe().paymentIntents.retrieve(id)).metadata;
+  return !!meta?.order_id && !!(await getOrder(meta.order_id));
+}
+
+/**
  * Compares one UTC day of our payment and refund counters with Stripe's own records, per currency: succeeded
  * charges and succeeded refunds created that day, limited to payments of our orders (another product on the same
  * Stripe account doesn't count). Runs against the mode of the configured key (Sandbox key → test data).
@@ -152,12 +166,12 @@ export async function reconcile(day: string): Promise<Reconciliation> {
   const created = { gte, lt: gte + 24 * 3600 };
   const theirs = new Map<string, { paidCents: number; refundedCents: number }>();
   const bump = (c: string) => theirs.get(c) ?? (theirs.set(c, { paidCents: 0, refundedCents: 0 }), theirs.get(c)!);
-  const ours = async (pi: string) => !!pi && !!(await orderIdForPayment(pi));
-  for await (const c of stripe().charges.list({ created, limit: 100 })) {
-    if (c.paid && c.status === "succeeded" && (await ours(idOf(c.payment_intent)))) bump(c.currency).paidCents += c.amount;
+  const expand = ["data.payment_intent"]; // its metadata, without a call per payment
+  for await (const c of stripe().charges.list({ created, limit: 100, expand })) {
+    if (c.paid && c.status === "succeeded" && (await ours(c.payment_intent))) bump(c.currency).paidCents += c.amount;
   }
-  for await (const r of stripe().refunds.list({ created, limit: 100 })) {
-    if (r.status === "succeeded" && (await ours(idOf(r.payment_intent)))) bump(r.currency).refundedCents += r.amount;
+  for await (const r of stripe().refunds.list({ created, limit: 100, expand })) {
+    if (r.status === "succeeded" && (await ours(r.payment_intent))) bump(r.currency).refundedCents += r.amount;
   }
   const report = await dayReport(day, mode);
   const currencies = [...new Set([...CURRENCIES, ...theirs.keys()])];

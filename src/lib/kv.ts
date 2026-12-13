@@ -5,6 +5,11 @@ import "server-only";
 // UPSTASH_REDIS_REST_* names). Without it (local dev, tests) an in-memory store stands in;
 // that one is per instance, so limits are weaker but the code paths are the same.
 
+/** An increment that creates its counter with a time-to-live (kept by later increments). */
+export type Incr = { key: string; by: number; ttlSeconds: number };
+/** One step of `apply`: with `once`, it runs only if that key is absent, and sets it; without, it always runs. */
+export type Step = { once?: { key: string; value: string; ttlSeconds: number }; incr: Incr[] };
+
 export interface Kv {
   readonly shared: boolean;
   /** Adds `by` to an integer counter, creating it with a time-to-live; returns the new value. */
@@ -15,6 +20,12 @@ export interface Kv {
   del(key: string): Promise<void>;
   /** Writes `next` only if the current value is exactly `expected` (null = the key is absent). Returns whether it wrote. */
   cas(key: string, expected: string | null, next: string): Promise<boolean>;
+  /**
+   * Runs the steps as one atomic operation (one Redis script): a "counted once" marker is never stored without its
+   * counters, and a call whose answer was lost applied all of it or nothing, so calling again is safe. Returns
+   * which steps ran.
+   */
+  apply(steps: Step[]): Promise<boolean[]>;
 }
 
 type Entry = { value: string; expires: number };
@@ -64,6 +75,21 @@ export class MemoryKv implements Kv {
     this.data.set(key, { value: next, expires: Infinity });
     return true;
   }
+
+  async apply(steps: Step[]): Promise<boolean[]> {
+    // No await between the steps: atomic within this instance.
+    return steps.map((st) => {
+      if (st.once) {
+        if (this.live(st.once.key)) return false;
+        this.data.set(st.once.key, { value: st.once.value, expires: Date.now() + st.once.ttlSeconds * 1000 });
+      }
+      for (const i of st.incr) {
+        const e = this.live(i.key);
+        this.data.set(i.key, { value: String((e ? Number(e.value) : 0) + i.by), expires: e?.expires ?? Date.now() + i.ttlSeconds * 1000 });
+      }
+      return true;
+    });
+  }
 }
 
 // Compare-and-set in one atomic step on the Redis server. ARGV[1] = "1" when a current value is expected.
@@ -75,6 +101,31 @@ elseif cur then
 end
 redis.call('SET', KEYS[1], ARGV[3])
 return 1`;
+
+// `apply` in one script, so Redis runs it atomically. Keys come in order (each step: its `once` key, if any, then
+// its counters); ARGV = number of steps, then per step: 1 + value + TTL (with `once`) or 0, the number of
+// counters, and per counter its increment and TTL.
+const APPLY_SCRIPT = `local a, k, ran = 2, 1, {}
+for s = 1, tonumber(ARGV[1]) do
+  local go = true
+  if ARGV[a] == '1' then
+    go = redis.call('SET', KEYS[k], ARGV[a + 1], 'EX', ARGV[a + 2], 'NX') and true or false
+    k, a = k + 1, a + 3
+  else
+    a = a + 1
+  end
+  local n = tonumber(ARGV[a])
+  a = a + 1
+  for i = 1, n do
+    if go then
+      redis.call('SET', KEYS[k], 0, 'EX', ARGV[a + 1], 'NX')
+      redis.call('INCRBY', KEYS[k], ARGV[a])
+    end
+    k, a = k + 1, a + 2
+  end
+  ran[s] = go and 1 or 0
+end
+return ran`;
 
 export class RestKv implements Kv {
   readonly shared = true;
@@ -128,6 +179,24 @@ export class RestKv implements Kv {
   async cas(key: string, expected: string | null, next: string): Promise<boolean> {
     const [result] = await this.pipeline([["EVAL", CAS_SCRIPT, 1, key, expected === null ? "0" : "1", expected ?? "", next]]);
     return Number(result) === 1;
+  }
+
+  async apply(steps: Step[]): Promise<boolean[]> {
+    const keys: string[] = [];
+    const args: (string | number)[] = [steps.length];
+    for (const st of steps) {
+      if (st.once) {
+        keys.push(st.once.key);
+        args.push(1, st.once.value, st.once.ttlSeconds);
+      } else args.push(0);
+      args.push(st.incr.length);
+      for (const i of st.incr) {
+        keys.push(i.key);
+        args.push(i.by, i.ttlSeconds);
+      }
+    }
+    const [result] = await this.pipeline([["EVAL", APPLY_SCRIPT, keys.length, ...keys, ...args]]);
+    return (result as unknown[]).map((x) => Number(x) === 1);
   }
 }
 
