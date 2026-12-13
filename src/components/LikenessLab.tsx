@@ -35,7 +35,7 @@ const VARIANTS = [
   { key: "best3", label: "Лучший из 3", cost: 0.135 },
   { key: "refine", label: "Дорисовка лица", cost: 0.09 },
   { key: "best3refine", label: "Лучший из 3 + дорисовка", cost: 0.18 },
-  { key: "swap", label: "Face swap (Easel)", cost: 0.095 },
+  { key: "swap", label: "Face swap", cost: 0.095 },
   { key: "pro", label: "Портрет на Nano Banana Pro", cost: 0.045 },
 ] as const;
 type VariantKey = (typeof VARIANTS)[number]["key"];

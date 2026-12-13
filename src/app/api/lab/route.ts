@@ -64,7 +64,7 @@ export async function POST(request: Request) {
     } else if (op === "swap") {
       if (!isRef(body.imageRef)) return Response.json({ error: "Invalid image." }, { status: 400 });
       const face = typeof body.face === "number" ? photoUrls[body.face] : photoUrls[0];
-      falUrl = await swapFace({ sceneUrl: await toUrl(body.imageRef), faceUrl: face ?? photoUrls[0], gender: body.gender === "female" ? "female" : "male" });
+      falUrl = await swapFace({ sceneUrl: await toUrl(body.imageRef), faceUrl: face ?? photoUrls[0] });
     } else {
       return Response.json({ error: "Unknown step." }, { status: 400 });
     }

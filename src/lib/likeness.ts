@@ -130,18 +130,12 @@ export async function refineFace(opts: {
   return { url: await upload(out), box, cropUrl, patchUrl };
 }
 
-/** Face swap from a ready-made model (Easel on fal, $0.05): the face from the best close-up onto the scene. */
-export const SWAP_MODEL = process.env.FAL_SWAP_MODEL || "easel-ai/advanced-face-swap";
+/** Face swap from a ready-made model on fal: the face from the best close-up onto the scene. */
+export const SWAP_MODEL = process.env.FAL_SWAP_MODEL || "half-moon-ai/ai-face-swap/faceswapimage";
 
-export async function swapFace(opts: { sceneUrl: string; faceUrl: string; gender: "male" | "female" }): Promise<string> {
+export async function swapFace(opts: { sceneUrl: string; faceUrl: string }): Promise<string> {
   const r = await falClient().subscribe(SWAP_MODEL, {
-    input: {
-      face_image_0: opts.faceUrl,
-      gender_0: opts.gender,
-      target_image: opts.sceneUrl,
-      workflow_type: "target_hair",
-      upscale: false,
-    },
+    input: { source_face_url: opts.faceUrl, target_image_url: opts.sceneUrl },
   });
   const url = firstImageUrl(r.data);
   if (!url) throw new Error("swap returned no image");
