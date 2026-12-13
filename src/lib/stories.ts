@@ -22,7 +22,7 @@ export type Story = {
   cover: string; // emoji, shown until the story has a poster image
   /** The story's poster: the hero in this world, framed vertically. Painted once from a reference child. */
   poster: string;
-  /** The painted poster (3:4), pinned once it exists. Painted 2026-12-13 with Andrei's son as the reference, with his OK. */
+  /** The painted poster (3:4), pinned once it exists. */
   image?: string;
   /** Tailwind gradient classes for the story's cover art. */
   theme: string;
