@@ -20,6 +20,7 @@ export const LIMITS = {
   voice: 12, // narration for a studio cut (one call narrates every scene)
   music: 3, // composing a story's soundtrack (done once per story, then pinned in stories.ts)
   check: 80, // face check of a painted scene (a preview checks 5–6, plus retakes)
+  lab: 300, // likeness lab: comparing ways to keep the face (hidden page; a test run of 11 scenes is ~170 calls)
   checkout: 30,
 } as const;
 
