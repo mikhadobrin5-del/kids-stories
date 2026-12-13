@@ -307,6 +307,19 @@ function failure(s: Step, now: number, error: string, transient: boolean) {
   });
 }
 
+/**
+ * A file stored for an order that was erased while it was being stored must not outlive the erase: delete it, or
+ * hand it to the erase's retry (desk "Finish erasing", daily cron) if that fails. True if the order was erased.
+ */
+async function dropIfErased(provider: Provider, orderId: string, ref: string, known?: Order | null): Promise<boolean> {
+  if (!(known ?? (await getOrder(orderId)))?.erasedAt) return false;
+  await provider.discard(ref).catch(async (e) => {
+    console.error(`order ${orderId}: discarding ${ref} failed, queued for the erase retry`, e);
+    await requeueErase(orderId, [ref]).catch((e2) => console.error(`order ${orderId}: requeue failed`, e2));
+  });
+  return true;
+}
+
 /** Moves one order's production forward as far as it can right now. Returns what it did, for logs and tests. */
 export async function advance(orderId: string, provider: Provider, now = Date.now()): Promise<string[]> {
   const did: string[] = [];
@@ -343,10 +356,20 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       try {
         const ext = kind === "line" ? "mp3" : kind === "still" ? "jpg" : "mp4";
         ref = await provider.keep(order.id, kind === "master" ? `master-v${s.version}` : `${kind}-${shot}-v${s.version}`, result.url, ext);
-        if (kind === "master") qc = qcVerdict(await provider.inspect(result.url), p.shots.length);
       } catch (e) {
         did.push(`${kind} ${shot}: keep failed (${(e as Error).message})`);
         continue; // the result stays at the provider: collect it next time
+      }
+      if (kind === "master") {
+        try {
+          qc = qcVerdict(await provider.inspect(result.url), p.shots.length);
+        } catch (e) {
+          // Collected again next time. The copy just stored isn't saved anywhere: if the order was erased while it
+          // was being stored, it must go now (the erase may already have swept the folder).
+          if (await dropIfErased(provider, order.id, ref)) did.push(`${kind} ${shot}: discarded (order erased)`);
+          else did.push(`${kind} ${shot}: inspection failed (${(e as Error).message})`);
+          continue;
+        }
       }
       const requestId = s.requestId;
       const saved = await save(order.id, kind, shot, s.version, (x, pp, o) => {
@@ -366,13 +389,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         }
         return true;
       });
-      if (!saved?.changed && (saved?.order ?? (await getOrder(order.id)))?.erasedAt) {
-        // The family's data was erased while this file was being stored: it must not outlive the erase.
-        await provider.discard(ref).catch(async (e) => {
-          // Not deleted: hand it to the erase's retry (desk "Finish erasing", daily cron) instead of forgetting it.
-          console.error(`order ${order.id}: discarding ${ref} failed, queued for the erase retry`, e);
-          await requeueErase(order.id, [ref]).catch((e2) => console.error(`order ${order.id}: requeue failed`, e2));
-        });
+      if (!saved?.changed && (await dropIfErased(provider, order.id, ref, saved?.order))) {
         did.push(`${kind} ${shot}: discarded (order erased)`);
         continue;
       }

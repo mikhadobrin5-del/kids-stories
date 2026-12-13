@@ -9,6 +9,7 @@ import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSa
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
+import { checkoutDraftId, startOverPatch } from "@/lib/draft-id";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -126,13 +127,13 @@ class JobFailed extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const nowMs = () => Date.now();
 
-/** The id of the draft as saved on this device (another tab may have written it). */
-function savedDraftId(key: string): string {
+/** The draft as saved on this device (another tab may have written it). */
+function savedDraft(key: string): { id?: unknown; photoRefs?: unknown } | null {
   try {
-    const id = JSON.parse(localStorage.getItem(key) ?? "null")?.id;
-    return typeof id === "string" ? id : "";
+    const x = JSON.parse(localStorage.getItem(key) ?? "null");
+    return x && typeof x === "object" ? x : null;
   } catch {
-    return "";
+    return null;
   }
 }
 
@@ -569,7 +570,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
 
   function startOver() {
     run.current++;
-    update({ phase: "form", step: 2, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], faces: [], clip: { state: "idle" }, shots: [], error: "" });
+    update(startOverPatch()); // a new preview is a new draft: never the (maybe paid) order of the old one
     setPhotoList([]);
     scrollTop();
   }
@@ -737,9 +738,9 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   async function checkout() {
     setPaying(true);
     setPayError("");
-    // Another tab may have given this draft its id since this one loaded it: use the saved one.
-    const storedId = savedDraftId(storageKey);
-    if (storedId && storedId !== dRef.current.id) update({ id: storedId });
+    // Another tab may have saved this same preview under another id: use the saved one (see checkoutDraftId).
+    const storedId = checkoutDraftId(dRef.current, savedDraft(storageKey));
+    if (storedId !== dRef.current.id) update({ id: storedId });
     if (!dRef.current.id) update({});
     const c = dRef.current;
     try {

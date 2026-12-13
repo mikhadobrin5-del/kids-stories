@@ -402,6 +402,49 @@ describe("erasing an order (task 06)", () => {
     expect((await listOrderIds("erasing")).ids).toEqual([id]);
   });
 
+  it("a master stored during an erase is deleted even when its inspection fails (Codex review, stage 3 round 8)", async () => {
+    await transition(id, ["checkout"], "paid", "test");
+    await secureOrderFiles(id);
+    await startProduction(id);
+    // Every shot is done; only the master is still running at the provider.
+    await updateOrder(id, (o) => {
+      const p = o.production!;
+      const done = (ref: string) => ({ status: "done" as const, ref, requestId: "x", error: "" });
+      return {
+        ...o,
+        production: {
+          ...p,
+          shots: p.shots.map((s, i) => ({ ...s, clip: { ...s.clip, ...done(`b2:orders/${id}/clip-${i}.mp4`) }, line: { ...s.line, ...done(`b2:orders/${id}/line-${i}.mp3`) } })),
+          master: { ...p.master, status: "running", requestId: "req-master", at: Date.now() },
+        },
+      };
+    });
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const provider: Provider = {
+      submit: async () => "unused",
+      check: async () => ({ state: "done", url: "https://v3.fal.media/files/master.mp4" }),
+      keep: async (orderId, name, _url, ext) => {
+        await gate; // still storing when the erase runs
+        const key = `orders/${orderId}/${name}.${ext}`;
+        bucket.add(key);
+        return `b2:${key}`;
+      },
+      discard: (ref) => eraseStored([ref]).then(() => undefined),
+      url: async (r) => r,
+      inspect: async () => {
+        throw new Error("metadata service down");
+      },
+    };
+    const collecting = advance(id, provider);
+    await new Promise((r) => setTimeout(r, 0));
+    await eraseOrder(id, "parent asked");
+    release();
+    const did = await collecting;
+    expect(did.some((d) => d.startsWith("master") && d.includes("discarded (order erased)"))).toBe(true);
+    expect(bucket.keys()).toEqual([neighbour]);
+  });
+
   it("counts provider copies it can't delete (they expire within 30 days)", async () => {
     const { id: other } = await orderForDraft("fedcba9876543210fedc", { ...content, photoRefs: ["https://v3.fal.media/files/p.jpg"] }, "v1");
     const r = (await eraseOrder(other, ""))!;
