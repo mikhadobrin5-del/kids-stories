@@ -322,7 +322,8 @@ order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/
 - **Many workers at once (Q08)**: when a film's jobs finish together, fal's webhooks, the desk and the cron all run
   `advance()` on one order. A writer that loses the order's compare-and-set waits a short random time and reads again
   (up to 20 tries). Right after fal takes a job its request id is also written aside
-  (`prod-req:<order>:<kind>:<shot>:v<version>:a<attempt>`, plain write, 30 days): if putting it on the order still
+  (`prod-req:<order>:<claim>`, a random id per claim, plain write, 30 days; attempts restart when a person resumes a
+  step, so they can't name a claim): if putting it on the order still
   loses, the next pass adopts the job from there instead of paying for it again. Load test on stubs:
   `tests/unit/load.test.ts` (1, 5 and 20 orders; a storm of 40 workers per order).
 - **Costs**: every submission is a run with its estimated cost (still $0.04, clip $0.42, line $0.02, master $0.05); refused

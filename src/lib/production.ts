@@ -1,4 +1,5 @@
 import "server-only";
+import { randomUUID } from "node:crypto";
 import { clipPrompt, parseLook, scenePrompt } from "@/lib/ai";
 import { trackSpend } from "@/lib/analytics";
 import { COST_CENTS } from "@/lib/budget";
@@ -35,6 +36,11 @@ export type Step = {
   /** Submissions for this version. */
   attempts: number;
   requestId: string;
+  /**
+   * A new random id for every claim. It names the claim's request id written aside (see SUBMITTED): attempts restart
+   * at 0 when a person resumes a step, so they can't tell an old claim from a new one (Codex review, stage 5).
+   */
+  claim?: string;
   /** "running": when it was claimed. "retry": not before this time. */
   at: number;
   ref: string;
@@ -86,7 +92,7 @@ export const COST: Record<JobKind, number> = { still: COST_CENTS.image, clip: CO
  * worker can conflict with. Recording it on the order can lose to too many concurrent updates (or the function can
  * be stopped in between): the next pass adopts the job from here instead of paying for it again (audit Q08).
  */
-const SUBMITTED = (orderId: string, kind: JobKind, shot: string, version: number, attempt: number) => `prod-req:${orderId}:${kind}:${shot}:v${version}:a${attempt}`;
+const SUBMITTED = (orderId: string, claim: string) => `prod-req:${orderId}:${claim}`;
 const SUBMITTED_TTL = 30 * 24 * 3600;
 export const capCents = () => Math.round(Number(process.env.PRODUCTION_CAP_USD || 8) * 100);
 
@@ -342,22 +348,23 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
     if (s.status !== "running") continue;
     if (!s.requestId) {
       // Claimed, but the submission isn't on the order yet: still being submitted, or its record was lost.
-      let known: string | null;
+      let known: string | null = null;
       try {
-        known = await kv().get(SUBMITTED(order.id, kind, shot, s.version, s.attempts));
+        if (s.claim) known = await kv().get(SUBMITTED(order.id, s.claim));
       } catch (e) {
         did.push(`${kind} ${shot}: lookup failed (${(e as Error).message})`);
         continue;
       }
       if (known) {
         // The provider took it: adopt it (its cost was counted when it was claimed).
-        if (await record(order.id, kind, shot, s.version, s.attempts, known, now)) did.push(`${kind} ${shot}: submission recorded`);
+        if (await record(order.id, kind, shot, s.version, s.claim!, known, now)) did.push(`${kind} ${shot}: submission recorded`);
         continue;
       }
       // Never submitted: the worker died in between. Try again later.
       if (now - s.at > CLAIM_TIMEOUT_MS) {
+        const claim = s.claim;
         await save(order.id, kind, shot, s.version, (x) => {
-          if (x.status !== "running" || x.requestId) return false;
+          if (x.status !== "running" || x.requestId || x.claim !== claim) return false;
           failure(x, now, "submission was not recorded", true);
           return true;
         });
@@ -472,7 +479,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         overCap = true;
         return true;
       }
-      Object.assign(x, { status: "running", requestId: "", at: now, attempts: x.attempts + 1, error: "" });
+      Object.assign(x, { status: "running", requestId: "", claim: randomUUID(), at: now, attempts: x.attempts + 1, error: "" });
       pp.costCents += cents;
       if (o.status === "queued") {
         o.status = "rendering";
@@ -486,7 +493,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       continue;
     }
     await trackSpend("production", cents, "", now);
-    const attempt = find(claimed.order.production, kind, shot)?.attempts ?? 0;
+    const claim = find(claimed.order.production, kind, shot)?.claim ?? "";
     let requestId: string;
     try {
       requestId = await provider.submit(kind, input, { kind, order: fresh.id, env: process.env.VERCEL_ENV ?? "local" });
@@ -496,7 +503,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       const refused = typeof code === "number";
       const message = (e as Error).message || "submit failed";
       await save(fresh.id, kind, shot, s.version, (x, pp) => {
-        if (x.status !== "running" || x.requestId || x.attempts !== attempt) return false;
+        if (x.status !== "running" || x.requestId || x.claim !== claim) return false;
         failure(x, now, message, !refused || (code as number) >= 500 || code === 429);
         if (refused) pp.costCents -= cents;
         pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId: "", cents: refused ? 0 : cents, outcome: refused ? "not_submitted" : "failed", error: message });
@@ -509,10 +516,10 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
     // Only the provider's answer decides whether the job runs: a failure to record it below is not a failed
     // submission (that would submit it again). The id is written aside first, then put on the order.
     const aside = await kv()
-      .set(SUBMITTED(fresh.id, kind, shot, s.version, attempt), requestId, { ttlSeconds: SUBMITTED_TTL })
+      .set(SUBMITTED(fresh.id, claim), requestId, { ttlSeconds: SUBMITTED_TTL })
       .then(() => null, (e: Error) => e);
     try {
-      await record(fresh.id, kind, shot, s.version, attempt, requestId, now);
+      await record(fresh.id, kind, shot, s.version, claim, requestId, now);
       did.push(`${kind} ${shot}: submitted`);
     } catch (e) {
       // Without the note aside too, the claim times out and the job is submitted again: say so loudly.
@@ -524,9 +531,9 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
 }
 
 /** Puts a submitted job's request id on its step, once, if the step is still that claim. */
-async function record(orderId: string, kind: JobKind, shot: string, version: number, attempt: number, requestId: string, now: number) {
+async function record(orderId: string, kind: JobKind, shot: string, version: number, claim: string, requestId: string, now: number) {
   const r = await save(orderId, kind, shot, version, (x, pp) => {
-    if (x.status !== "running" || x.requestId || x.attempts !== attempt) return false;
+    if (x.status !== "running" || x.requestId || x.claim !== claim) return false;
     x.requestId = requestId;
     pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId, cents: COST[kind], outcome: "submitted" });
     return true;

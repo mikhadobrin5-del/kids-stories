@@ -36,7 +36,7 @@ const content: OrderContent = {
 const GOOD: MediaInfo = { container: "mp4", codec: "h264", duration: (N * SHOT_MS) / 1000, width: 1472, height: 624, fps: 24, audioCodec: "aac" };
 
 /** A fake fal: jobs finish when told to; every call is recorded. */
-function fake() {
+function fake(prefix = "req") {
   let n = 0;
   const jobs = new Map<string, { kind: JobKind; input: Record<string, unknown>; state: "pending" | "done" | "failed"; transient: boolean }>();
   const submitError: { next: (Error & { status?: number }) | null } = { next: null };
@@ -47,7 +47,7 @@ function fake() {
         submitError.next = null;
         throw e;
       }
-      const id = `req-${++n}`;
+      const id = `${prefix}-${++n}`;
       jobs.set(id, { kind, input, state: "pending", transient: true });
       return id;
     }),
@@ -246,16 +246,50 @@ describe("production queue (task 05)", () => {
     // A worker submitted clip 0, wrote its id aside, and lost the race to record it on the order.
     const t0 = Date.now();
     await updateOrder(orderId, (o) => {
-      Object.assign(o.production!.shots[0].clip, { status: "running", requestId: "", attempts: 1, at: t0 });
+      Object.assign(o.production!.shots[0].clip, { status: "running", requestId: "", claim: "claim-1", attempts: 1, at: t0 });
       return o;
     });
-    await kv().set(`prod-req:${orderId}:clip:${story.scenes[0].key}:v1:a1`, "req-taken", { ttlSeconds: 60 });
+    await kv().set(`prod-req:${orderId}:claim-1`, "req-taken", { ttlSeconds: 60 });
     await advance(orderId, f.provider, t0 + CLAIM_TIMEOUT_MS + 1);
     const p = await prod();
     expect(p.shots[0].clip).toMatchObject({ status: "running", requestId: "req-taken", attempts: 1 });
     expect(p.runs.filter((r) => r.requestId === "req-taken")).toHaveLength(1);
     // Not paid for again: every other job is submitted once, this one never.
     expect(f.provider.submit).toHaveBeenCalledTimes(2 * N - 1);
+  });
+
+  it("a resumed step never adopts the job of an earlier claim (Codex review, stage 5)", async () => {
+    await startProduction(orderId);
+    // Clip 0 is submitted (its id written aside), its job fails for good, and a person resumes the step:
+    // attempts start again from 0.
+    const old = fake("old");
+    await advance(orderId, old.provider);
+    const oldJob = (await prod()).shots[0].clip.requestId;
+    old.finish("clip", "failed", false);
+    await advance(orderId, old.provider);
+    expect((await prod()).shots[0].clip.status).toBe("manual");
+    expect(await resume(orderId)).toBe(true);
+
+    // Worker A claims clip 0 and is still waiting for the provider when worker B runs.
+    const a = fake("a");
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    const submit = a.provider.submit;
+    a.provider.submit = vi.fn(async (...args: Parameters<Provider["submit"]>) => {
+      if (args[0] === "clip" && !(a.provider.submit as ReturnType<typeof vi.fn>).mock.calls.slice(0, -1).length) await gate;
+      return submit(...args);
+    });
+    const first = advance(orderId, a.provider);
+    await vi.waitFor(async () => expect((await prod()).shots[0].clip.status).toBe("running"));
+    await advance(orderId, fake("b").provider);
+    expect((await prod()).shots[0].clip.requestId).toBe("");
+    release();
+    await first;
+    const clip = (await prod()).shots[0].clip;
+    const mine = [...a.jobs.entries()].find(([, j]) => j.kind === "clip")![0];
+    expect(clip).toMatchObject({ status: "running", requestId: mine, attempts: 1 });
+    expect(oldJob).toMatch(/^old-/);
+    expect((await prod()).runs.filter((r) => r.requestId === mine)).toHaveLength(1);
   });
 
   it("paints a scene the preview missed before animating it, in its own place (Codex review, stage 3)", async () => {
