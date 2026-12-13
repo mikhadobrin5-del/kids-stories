@@ -5,10 +5,12 @@ import { DRAFT, type OrderContent, getOrder, listOrderIds, markErasing, orderFor
 import {
   deliveryLink,
   eraseOrder,
+  dropOrderOfDeletedPreview,
   erasePreview,
   finishPendingErasures,
   finishPreviewErasures,
   movieForToken,
+  previewDeleted,
   revokeDeliveryLink,
   secureOrderFiles,
 } from "@/lib/privacy";
@@ -480,6 +482,49 @@ describe("deleting a preview from the preview page (task 06)", () => {
     expect(r.removedVersions).toBe(4);
     expect(bucket.keys()).not.toContain(photo);
     expect(bucket.keys()).not.toContain(portrait);
+  });
+
+  const previewFiles = [`b2:${photo}`, `b2:${portrait}`, ...scenes.map((k) => `b2:${k}`)];
+
+  it("takes its unpaid order with it: the checkout page closes and the deleted preview can't be paid for (Codex review, stage 4)", async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    await updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_other_tab", sessionUrl: "https://checkout.test/1", expiresAt: 1 } }));
+    const r = await erasePreview(previewFiles, [], DRAFT_ID);
+    expect(r.ordersKept).toBe(0);
+    expect(checkout.expire).toHaveBeenCalledWith("cs_other_tab");
+    expect((await getOrder(id))!).toMatchObject({ childName: "", email: "", erasedAt: expect.any(String) });
+    expect(bucket.keys()).not.toContain(photo);
+    expect(await previewDeleted(DRAFT_ID)).toBe(true);
+    // A checkout click that was already on its way makes a new order after the deletion: it is erased at once.
+    const late = await orderForDraft(DRAFT_ID, content, "v1");
+    expect(late.id).not.toBe(id);
+    expect(await dropOrderOfDeletedPreview(late)).toBe(true);
+    expect((await getOrder(late.id))!.erasedAt).toBeTruthy();
+    expect(await previewDeleted("fedcba9876543210fedc")).toBe(false); // other previews are untouched
+  });
+
+  it("a paid order secures its own copies before the preview's originals go (Codex review, stage 4)", async () => {
+    await transition(id, ["checkout"], "paid", "test"); // its post-payment copy hasn't run yet
+    const r = await erasePreview(previewFiles, [], DRAFT_ID);
+    expect(r.ordersKept).toBe(1);
+    const o = (await getOrder(id))!;
+    expect(o.erasedAt).toBeUndefined();
+    expect(o.filesSecuredAt).toBeTruthy();
+    expect(bucket.keys()).toEqual(expect.arrayContaining([`orders/${id}/photo-1.jpg`, `orders/${id}/portrait.png`, `orders/${id}/scene-1.jpg`]));
+    expect(bucket.keys()).not.toContain(photo); // the preview's own copy is gone
+    expect(await dropOrderOfDeletedPreview(o)).toBe(false); // a paid order is never dropped
+  });
+
+  it("if the paid order's copy fails, nothing is deleted and the family can try again (Codex review, stage 4)", async () => {
+    await transition(id, ["checkout"], "paid", "test");
+    bucket.hooks.copy = async (key) => {
+      if (key.includes("scene-2")) throw new Error("storage busy");
+    };
+    await expect(erasePreview(previewFiles, [], DRAFT_ID)).rejects.toThrow("storage busy");
+    expect(bucket.keys()).toEqual(expect.arrayContaining([photo, portrait, ...scenes]));
+    bucket.hooks.copy = null;
+    expect((await erasePreview(previewFiles, [], DRAFT_ID)).ordersKept).toBe(1);
+    expect(bucket.keys()).not.toContain(photo);
   });
 
   it("never touches order files or anything that isn't a preview reference", async () => {

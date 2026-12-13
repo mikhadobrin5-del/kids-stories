@@ -5,6 +5,7 @@ import { guard } from "@/lib/guard";
 import type Stripe from "stripe";
 import { BRAND, MOVIE, onSale } from "@/lib/offers";
 import { DRAFT_ID, type Order, PAID, getOrder, orderForDraft, orderNumber, updateOrder } from "@/lib/orders";
+import { dropOrderOfDeletedPreview, previewDeleted } from "@/lib/privacy";
 import { CLOSED_NOTE, liveMode, sales } from "@/lib/sales";
 import { isRef } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
@@ -178,7 +179,9 @@ export async function POST(request: Request) {
     return Response.json({ error: "Some order details are missing." }, { status: 400 });
   }
 
+  const deleted = () => Response.json({ error: "This preview was deleted. Please start a new one.", code: "deleted" }, { status: 410 });
   try {
+    if (await previewDeleted(o.draftId)) return deleted(); // its files are gone: nothing to make a movie from
     const order = await orderForDraft(
       o.draftId,
       {
@@ -195,6 +198,8 @@ export async function POST(request: Request) {
       },
       CONSENT_VERSION,
     );
+    // Deleted while this click was on its way (after the check above): the order must not be paid for.
+    if (await dropOrderOfDeletedPreview(order)) return deleted();
     const reply = await openSession(order, siteUrl(request));
     await trackStage("checkout", o.draftId, liveMode() ? "live" : "test"); // anonymous: a keyed hash of the draft id
     return Response.json(reply);

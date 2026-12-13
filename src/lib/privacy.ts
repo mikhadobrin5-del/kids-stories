@@ -1,7 +1,8 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { kv } from "@/lib/kv";
-import { DRAFT, type Order, getOrder, listOrderIds, markErasing, requeueErase, unmarkErasing, updateOrder } from "@/lib/orders";
+import { OFFERS, type OfferKey } from "@/lib/offers";
+import { DRAFT, DRAFT_ID, type Order, getOrder, listOrderIds, markErasing, requeueErase, unmarkErasing, updateOrder } from "@/lib/orders";
 import { JOB_ID, copyIntoOrder, eraseStored, isOrderRef, isRef, privateStorage } from "@/lib/storage";
 import { stripe } from "@/lib/stripe";
 
@@ -238,14 +239,64 @@ export async function previewJobErased(jobId: string): Promise<boolean> {
   return (await kv().get(JOB_FENCE(jobId))) !== null;
 }
 
+const DRAFT_FENCE = (draftId: string) => `erased-draft:${draftId.toLowerCase()}`;
+const DRAFT_FENCE_TTL = 91 * 24 * 3600; // longer than a draft's link to its order (90 days)
+const UNPAID = new Set<Order["status"]>(["checkout", "payment_failed", "cancelled"]);
+
+/** True when the family deleted this preview: it can't be ordered any more (checkout refuses it). */
+export async function previewDeleted(draftId: string): Promise<boolean> {
+  return DRAFT_ID.test(draftId) && (await kv().get(DRAFT_FENCE(draftId))) !== null;
+}
+
+/**
+ * A checkout that raced a preview deletion (it created its order after the deletion looked for orders): an unpaid
+ * order of a deleted preview is erased, so it can never be paid for. True if that happened.
+ */
+export async function dropOrderOfDeletedPreview(o: Order): Promise<boolean> {
+  if (!UNPAID.has(o.status) || !(await previewDeleted(o.draftId))) return false;
+  await eraseOrder(o.id, "the family deleted the preview");
+  return true;
+}
+
+/**
+ * The orders made from a preview the family is deleting, settled before its files go (Codex review, stage 4):
+ * - an unpaid one is erased like the desk does: its checkout page closes, so the deleted preview can't be paid for
+ *   in another tab afterwards (a payment landing at that very moment is flagged "PAID AFTER ERASE: refund it");
+ * - one that took money, or may still (a bank payment on its way), keeps its movie: its files are copied into its
+ *   own folder first, and if that fails the deletion fails too, so the family can try again and nothing the movie
+ *   needs is lost.
+ * Returns how many orders keep their own copy.
+ */
+async function settleDraftOrders(draftId: string): Promise<number> {
+  let kept = 0;
+  for (const offer of Object.keys(OFFERS) as OfferKey[]) {
+    const id = await kv().get(DRAFT(draftId, offer));
+    const o = id ? await getOrder(id) : null;
+    if (!o || o.erasedAt) continue;
+    if (UNPAID.has(o.status)) await eraseOrder(o.id, "the family deleted the preview");
+    else {
+      await secureOrderFiles(o.id);
+      kept++;
+    }
+  }
+  return kept;
+}
+
 /**
  * A family deletes its preview (before or without ordering). The browser sends the references it holds; only
  * preview and photo files are accepted (their random names are the proof of ownership), never order files.
  * It also sends the ids of the preview's jobs: a job whose result is still being collected may store it after the
  * deletion, so each job is fenced first (the job poll checks the fence after storing and deletes its own copy),
  * then its stored result, named by the job id, is deleted whether or not the browser has its reference yet.
+ * With the draft id, the preview is fenced too (checkout refuses it from now on) and its orders are settled first.
  */
-export async function erasePreview(refs: unknown[], jobs: unknown[] = []): Promise<EraseReport & { queued: number }> {
+export async function erasePreview(refs: unknown[], jobs: unknown[] = [], draftId = ""): Promise<EraseReport & { queued: number; ordersKept: number }> {
+  let ordersKept = 0;
+  if (DRAFT_ID.test(draftId)) {
+    // Fence first, then look for orders: a checkout either sees the fence, or made its order before we look.
+    await kv().set(DRAFT_FENCE(draftId), "1", { ttlSeconds: DRAFT_FENCE_TTL });
+    ordersKept = await settleDraftOrders(draftId);
+  }
   const ok = refs.filter((r): r is string => isRef(r) && !isOrderRef(r)).slice(0, 40);
   const ids = [...new Set(jobs.filter((j): j is string => typeof j === "string" && JOB_ID.test(j)))].slice(0, 100);
   await Promise.all(ids.map((id) => kv().set(JOB_FENCE(id), "1", { ttlSeconds: JOB_FENCE_TTL })));
@@ -259,7 +310,7 @@ export async function erasePreview(refs: unknown[], jobs: unknown[] = []): Promi
     console.error("erase preview: storage failed, queued for the daily cron", e);
     queued = await queuePreviewErase([...stored, ...ids]);
   }
-  return { removedVersions, queued, providerCopies: ok.filter((r) => !r.startsWith("b2:")).length + ids.length, at: new Date().toISOString() };
+  return { removedVersions, queued, ordersKept, providerCopies: ok.filter((r) => !r.startsWith("b2:")).length + ids.length, at: new Date().toISOString() };
 }
 
 // Preview files whose deletion storage refused: preview references ("b2:…") and job ids (their stored results).

@@ -564,9 +564,11 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
 
   async function deletePreview() {
     if (!window.confirm("Delete your photos and this preview from our servers? This can't be undone.")) return;
+    let kept = 0;
     try {
       // The job ids too: a result still being collected is fenced on the server and never kept.
-      await postJson("/api/erase", { refs: previewRefs(dRef.current), jobs: draftJobs(dRef.current) });
+      const r = await postJson<{ ordersKept?: number }>("/api/erase", { refs: previewRefs(dRef.current), jobs: draftJobs(dRef.current), draft: dRef.current.id });
+      kept = r.ordersKept ?? 0;
     } catch (e) {
       update({ error: e instanceof Error ? e.message : "We couldn't delete everything right now. Please try again." });
       return;
@@ -574,6 +576,8 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     forgetPolledJobs(dRef.current.id);
     startOver();
     update({ jobs: [] });
+    // A paid order keeps its own copy to make the movie; the preview's are gone.
+    if (kept) setNotice("Your preview is deleted. Your order keeps its own copy of the photos to make your movie. To delete that too, contact us.");
   }
 
   function startOver() {
@@ -1510,6 +1514,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         </div>
       )}
 
+      {notice && <p className="mt-5 animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
       {formError && (
         <p role="alert" className="mt-5 animate-pop rounded-2xl bg-red-50 p-3 font-bold text-red-700">
           {formError}

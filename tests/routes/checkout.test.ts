@@ -159,6 +159,19 @@ describe("checkout when open (tasks 03, 04)", () => {
     expect(opts.idempotencyKey).toBe(`checkout:${body.orderId}:1`);
   });
 
+  it("a preview the family deleted can't be paid for: its open session is closed and checkout refuses it (Codex review, stage 4)", async () => {
+    const { POST, orders } = await route(OPEN);
+    const first = await (await POST(post(order))).json(); // checkout open in another tab
+    const { erasePreview } = await import("@/lib/privacy");
+    await erasePreview([], [], order.draftId);
+    expect(expire).toHaveBeenCalledWith(first.url.split("/").pop());
+    expect((await orders.getOrder(first.orderId))!.erasedAt).toBeTruthy();
+    const again = await POST(post(order));
+    expect(again.status).toBe(410);
+    expect(await again.json()).toMatchObject({ code: "deleted" });
+    expect(create).toHaveBeenCalledOnce(); // no new session for the deleted preview
+  });
+
   it("a second click reuses the open session instead of creating another", async () => {
     const { POST } = await route(OPEN);
     const a = await (await POST(post(order))).json();
