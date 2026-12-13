@@ -1,5 +1,5 @@
 import type Stripe from "stripe";
-import { trackPayment } from "@/lib/analytics";
+import { chargedAt, trackPayment } from "@/lib/analytics";
 import { runAfterResponse } from "@/lib/background";
 import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
@@ -181,9 +181,17 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session, e
     dueAt: dueFrom(at),
     outbox: [...o.outbox, outboxItem("studio-new-order"), outboxItem("customer-paid")],
   }));
-  // Analytics (task 08): every paying session counts once (a duplicate too: Stripe reports that money as well). If
-  // it can't be stored, the event fails and Stripe retries; the retry finds the order paid and counts it once.
-  await trackPayment({ session: s.id, draftId: order.draftId, amountCents: s.amount_total ?? 0, currency: s.currency ?? order.currency, at: eventAt, mode: s.livemode ? "live" : "test" });
+  // Analytics (task 08): every paying session counts once (a duplicate too: Stripe reports that money as well), on
+  // the day its charge was created, like reconciliation. If it can't be stored, the event fails and Stripe retries;
+  // the retry finds the order paid and counts it once.
+  await trackPayment({
+    session: s.id,
+    draftId: order.draftId,
+    amountCents: s.amount_total ?? 0,
+    currency: s.currency ?? order.currency,
+    at: await chargedAt(pi, eventAt),
+    mode: s.livemode ? "live" : "test",
+  });
   if (!r.moved) {
     // Already paid. If this is a different session, the family paid twice (e.g. two open tabs): flag it for a refund.
     const dup = await updateOrder(order.id, (o) =>

@@ -6,7 +6,7 @@ import { type OrderContent, orderForDraft } from "@/lib/orders";
 // Task 08: anonymous analytics and reconciliation with Stripe. Webhook events are signed with the real library;
 // Stripe's lists (charges, refunds) are fakes.
 
-const lists = vi.hoisted(() => ({ charges: [] as Record<string, unknown>[], refunds: [] as Record<string, unknown>[], pis: {} as Record<string, Record<string, string>> }));
+const lists = vi.hoisted(() => ({ charges: [] as Record<string, unknown>[], refunds: [] as Record<string, unknown>[], pis: {} as Record<string, Record<string, string>>, charged: {} as Record<string, number> }));
 vi.mock("@/lib/stripe", async () => {
   const { default: Real } = await import("stripe");
   const real = new Real("sk_test_x");
@@ -18,7 +18,7 @@ vi.mock("@/lib/stripe", async () => {
       webhooks: real.webhooks,
       charges: { list: (p: { created: { gte: number; lt: number } }) => page(lists.charges, p.created) },
       refunds: { list: (p: { created: { gte: number; lt: number } }) => page(lists.refunds, p.created), create: vi.fn() },
-      paymentIntents: { retrieve: async (pi: string) => ({ id: pi, metadata: lists.pis[pi] ?? {} }) },
+      paymentIntents: { retrieve: async (pi: string) => ({ id: pi, metadata: lists.pis[pi] ?? {}, latest_charge: lists.charged[pi] ? { id: `ch_${pi}`, created: lists.charged[pi] } : null }) },
       checkout: { sessions: {} },
     }),
   };
@@ -60,6 +60,7 @@ beforeEach(async () => {
   lists.charges.length = 0;
   lists.refunds.length = 0;
   lists.pis = {};
+  lists.charged = {};
   id = (await orderForDraft(DRAFT, content, "v1")).id;
 });
 afterEach(() => {
@@ -201,6 +202,17 @@ describe("reconciliation with Stripe (task 08)", () => {
     expect(r.match).toBe(false);
     expect(r.rows.find((x) => x.currency === "usd")).toMatchObject({ ours: { paidCents: 3900 }, stripe: { paidCents: 7800 }, match: false });
     expect(r.rows.find((x) => x.currency === "cad")).toMatchObject({ ours: { paidCents: 0 }, stripe: { paidCents: 4900 }, match: false });
+  });
+
+  it("a bank payment that succeeds a day later counts on its charge's day, like Stripe's list (Codex review, stage 4 round 22)", async () => {
+    const charged = Math.floor(Date.parse("2026-12-12T23:00:00Z") / 1000); // the debit started the day before
+    lists.charged = { pi_bank: charged };
+    await signed("checkout.session.completed", session({ id: "cs_bank", payment_status: "unpaid", payment_intent: "pi_bank" }));
+    await signed("checkout.session.async_payment_succeeded", session({ id: "cs_bank", payment_status: "paid", payment_intent: "pi_bank" })); // today (T)
+    lists.charges.push({ id: "ch_pi_bank", paid: true, status: "succeeded", amount: 3900, currency: "usd", payment_intent: "pi_bank", created: charged });
+    const before = await reconcile("2026-12-12");
+    expect(before.rows[0]).toMatchObject({ ours: { paidCents: 3900 }, stripe: { paidCents: 3900 }, match: true });
+    expect((await reconcile(DAY)).match).toBe(true); // nothing on the success day on either side
   });
 
   it("a payment or refund that couldn't be counted fails the event, and Stripe's retry counts it once (Codex review, stage 4)", async () => {

@@ -89,6 +89,19 @@ export async function trackPayment(p: { session: string; draftId: string; amount
   ]);
 }
 
+/**
+ * When Stripe created a payment's successful charge, in ms: a payment is counted on that day, the day reconciliation
+ * lists it under (a bank payment succeeds days after its charge was created) (Codex review, stage 4). Without a
+ * charge (or a PaymentIntent) it is `fallbackMs`. Throws if Stripe can't be reached, so the webhook fails and
+ * Stripe retries.
+ */
+export async function chargedAt(paymentIntent: string, fallbackMs: number): Promise<number> {
+  if (!paymentIntent) return fallbackMs;
+  const pi = await stripe().paymentIntents.retrieve(paymentIntent, { expand: ["latest_charge"] });
+  const charge = pi.latest_charge;
+  return charge && typeof charge !== "string" && charge.created ? charge.created * 1000 : fallbackMs;
+}
+
 // A refund's marker: "1" once its success is counted, "failed" when it failed before that (then it never is).
 const REFUND_MARK = (id: string) => `counted:refund:${id}`;
 

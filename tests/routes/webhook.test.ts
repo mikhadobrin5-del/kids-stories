@@ -7,6 +7,12 @@ const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 0) })
 vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
 const { secureOrderFiles } = vi.hoisted(() => ({ secureOrderFiles: vi.fn(async () => undefined) }));
 vi.mock("@/lib/privacy", () => ({ secureOrderFiles }));
+// The real library (signatures), with Stripe's API faked: a payment's charge time comes from its PaymentIntent.
+vi.mock("@/lib/stripe", async () => {
+  const { default: Real } = await import("stripe");
+  const real = new Real("sk_test_x");
+  return { stripe: () => ({ webhooks: real.webhooks, paymentIntents: { retrieve: async (pi: string) => ({ id: pi, metadata: {}, latest_charge: null }) } }) };
+});
 
 import { POST } from "@/app/api/stripe/webhook/route";
 

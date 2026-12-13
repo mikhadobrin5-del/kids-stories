@@ -287,8 +287,8 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 - **Reconciliation** (desk "Check against Stripe", `GET /api/studio/report?day=&reconcile=1`): succeeded charges and
   refunds Stripe created that UTC day, limited to payments of our orders (`payment-order:<pi>`, or an order id of ours
   on the PaymentIntent, so a payment whose webhook never arrived shows up as a mismatch), summed per currency and
-  compared with our counters. Known edge: a bank payment confirmed days later counts on its confirmation day
-  with us and on its creation day at Stripe.
+  compared with our counters. A payment counts on the day its charge was created (a bank payment that succeeds days
+  later too), so both sides use the same day.
 
 ## Production of paid orders (task 05)
 
