@@ -98,6 +98,10 @@ export type Order = OrderContent & {
   production?: Production | null;
   /** Preview files the order was copied from (task 06): left for the preview page, removed by an erase. */
   previewRefs?: string[];
+  /** When the order's files were copied into its own folder (task 06); until then every paid event retries it. */
+  filesSecuredAt?: string | null;
+  /** Stored files an erase still has to delete (kept until the deletion succeeds, so an erase can be re-run). */
+  eraseQueue?: string[];
   /** The family's private link to the finished movie (task 06): revocable, never the file's own address. */
   delivery?: { token: string; createdAt: string; revokedAt: string | null } | null;
   /** Set when the child's data was erased (task 06): names, emails, photos and files are gone, the record stays. */

@@ -2,7 +2,7 @@ import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { IMAGE_MODEL, VIDEO_MODEL, VOICE_MODEL, falClient, firstAudioUrl, firstImageUrl, firstVideoUrl } from "@/lib/ai";
 import type { JobKind, MediaInfo, Provider } from "@/lib/production";
-import { keepOrderFile, toUrl } from "@/lib/storage";
+import { eraseStored, keepOrderFile, toUrl } from "@/lib/storage";
 
 // The production worker's link to fal and to our storage (see src/lib/production.ts).
 
@@ -68,6 +68,7 @@ export function falProvider(orderId: string): Provider {
       }
     },
     keep: (id, name, url, ext) => keepOrderFile(id, name, url, ext),
+    discard: (ref) => eraseStored([ref]).then(() => undefined),
     url: (ref) => toUrl(ref, 6 * 3600),
     async inspect(url): Promise<MediaInfo> {
       const r = await falClient().subscribe(METADATA_MODEL, { input: { media_url: url } });

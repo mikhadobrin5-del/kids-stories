@@ -13,7 +13,9 @@ export function fakeBucket() {
   };
   const keys = () => [...new Set(versions.map((v) => v.Key))].sort();
   const count = (prefix = "") => versions.filter((v) => v.Key.startsWith(prefix)).length;
-  return { versions, add, keys, count };
+  /** Runs once while the next copy is in flight (source read, copy not landed yet), to interleave other work. */
+  const hooks: { beforeCopy: (() => Promise<void>) | null } = { beforeCopy: null };
+  return { versions, add, keys, count, hooks };
 }
 
 export type FakeBucket = ReturnType<typeof fakeBucket>;
@@ -35,6 +37,10 @@ export function fakeS3Module(b: FakeBucket, pageSize = 2) {
     else if (c instanceof CopyObjectCommand) {
       const src = i.CopySource!.slice(i.Bucket!.length + 1);
       if (!b.versions.some((v) => v.Key === src && !v.marker)) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey" });
+      // The source was read; other work may run before the copy lands.
+      const hook = b.hooks.beforeCopy;
+      b.hooks.beforeCopy = null;
+      if (hook) await hook();
       b.add(i.Key!);
     } else if (c instanceof DeleteObjectCommand) {
       const at = b.versions.findIndex((v) => v.Key === i.Key && v.VersionId === i.VersionId);

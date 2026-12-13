@@ -2,7 +2,8 @@ import { timingSafeEqual } from "node:crypto";
 import { falProvider } from "@/lib/fal-provider";
 import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
-import { getOrder, listOrderIds } from "@/lib/orders";
+import { PAID, getOrder, listOrderIds } from "@/lib/orders";
+import { secureOrderFiles } from "@/lib/privacy";
 import { ACTIVE, advance } from "@/lib/production";
 
 export const maxDuration = 300;
@@ -43,6 +44,8 @@ export async function GET(request: Request) {
       const o = await getOrder(id);
       if (!o) continue;
       try {
+        // Files a paid order still has only in the preview folders (a copy that failed after payment).
+        if (PAID.has(o.status) && !o.filesSecuredAt && !o.erasedAt) await secureOrderFiles(id);
         if (ACTIVE.has(o.status)) {
           await advance(id, falProvider(id));
           advanced++;

@@ -6,6 +6,7 @@ import ClearDrafts from "@/components/ClearDrafts";
 import SupportEmail from "@/components/SupportEmail";
 import { getStory } from "@/lib/stories";
 import { flushOutbox } from "@/lib/fulfil";
+import { secureOrderFiles } from "@/lib/privacy";
 import { usd } from "@/lib/offers";
 import { ORDER_ID, type OrderStatus, PAID, getOrder, orderNumber } from "@/lib/orders";
 import { stripe } from "@/lib/stripe";
@@ -43,6 +44,10 @@ async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_
   if (!order) return null;
   // Any order email still owed (e.g. the provider was down when the payment arrived) is retried after this page renders.
   if (order.outbox.some((x) => x.status === "pending" || x.status === "sending")) after(() => flushOutbox(order.id).then(() => undefined));
+  // Likewise the copy of the order's files into its own folder, if it hasn't worked yet (task 06).
+  if (PAID.has(order.status) && !order.filesSecuredAt && !order.erasedAt) {
+    after(() => secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e)));
+  }
   const story = getStory(order.story);
   return (
     <div className="mt-6 rounded-2xl bg-orange-50 p-4 text-left">

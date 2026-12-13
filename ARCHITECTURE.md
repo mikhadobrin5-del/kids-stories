@@ -138,9 +138,14 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   once. Only preview references are accepted; their random names are the proof of ownership.
 - **After payment** the webhook copies the photos, portrait and scenes into `orders/<order id>/` (server-side copy) and
   remembers the originals in `previewRefs`; production starts only from the order's own copies (`secureOrderFiles`).
-- **Erase** (order desk, after a parent's request): expires an open checkout page, removes every stored version of the
-  order's files (folder `orders/<id>/` and the preview originals), scrubs name, age, email, files and texts from the
-  record, revokes the movie link, deletes the draft link and stops production. Kept: id, amounts, Stripe ids, status
+  Done once (`filesSecuredAt`); until then every paid event, the status page, the daily cron and production start
+  try again.
+- **Erase** (order desk, after a parent's request), in this order: close every checkout page (the recorded session
+  and one a lost attempt may have created: `stripe.pending` is replayed with its idempotency key, then expired);
+  mark the order erased and scrub name, age, email, files, texts and the pending checkout parameters in one atomic
+  step (the fence); then remove every stored version of the order's folder and the files it pointed to (kept in
+  `eraseQueue` until that works, so the erase can be re-run). A worker or a copy that lands after the fence sees
+  `erasedAt` and deletes its own file. The movie link is revoked, the draft link deleted, production stopped. Kept: id, amounts, Stripe ids, status
   history (accounting). Copies at fal can't be deleted by us; they expire within 30 days (the erase reports how many).
 - **The movie** is reachable only through `/watch?t=<token>` (24 random bytes): each view gets a 10-minute signed
   address, so revoking the link (order desk) stops it at once. The file's own address is never handed out.

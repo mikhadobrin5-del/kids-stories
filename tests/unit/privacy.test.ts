@@ -3,7 +3,8 @@ import { B2_ENV, shared as bucket } from "../helpers/fake-b2";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { DRAFT, type OrderContent, getOrder, orderForDraft, transition, updateOrder } from "@/lib/orders";
 import { deliveryLink, eraseOrder, erasePreview, movieForToken, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
-import { startProduction } from "@/lib/production";
+import { type MediaInfo, type Provider, SHOT_MS, advance, startProduction } from "@/lib/production";
+import { eraseStored } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { GET as watch } from "@/app/api/watch/route";
 import { POST as erase } from "@/app/api/erase/route";
@@ -13,8 +14,12 @@ vi.mock("@aws-sdk/client-s3", async () => {
   return f.fakeS3Module(f.shared);
 });
 vi.mock("@aws-sdk/s3-request-presigner", async () => (await import("../helpers/fake-b2")).fakePresigner());
-const expire = vi.hoisted(() => vi.fn(async (id: string) => ({ id })));
-vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: { expire } } }) }));
+const checkout = vi.hoisted(() => ({
+  expire: vi.fn(async (id: string) => ({ id })),
+  retrieve: vi.fn(async (id: string) => ({ id, status: "open" })),
+  create: vi.fn(async (...args: [unknown, { idempotencyKey: string }]) => ({ id: "cs_test_replayed", args })),
+}));
+vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout } }) }));
 
 // Task 06: one policy for a family's data. These tests run against an in-memory B2 that keeps every version,
 // like the real bucket, so "deleted" means no version of the file is left anywhere in it.
@@ -49,7 +54,7 @@ beforeEach(async () => {
   bucket.add(portrait, 1, true); // and a delete marker
   scenes.forEach((k) => bucket.add(k));
   bucket.add(neighbour);
-  expire.mockClear();
+  for (const f of Object.values(checkout)) f.mockClear();
   id = (await orderForDraft(DRAFT_ID, content, "v1")).id;
 });
 afterEach(() => {
@@ -84,8 +89,21 @@ describe("an order's own files (task 06)", () => {
     expect(o.sceneRefs).toEqual(scenes.map((_, i) => `b2:orders/${id}/scene-${i + 1}.jpg`));
     expect(o.previewRefs).toEqual([`b2:${photo}`, `b2:${portrait}`, ...scenes.map((k) => `b2:${k}`)]);
     expect(bucket.keys()).toContain(`orders/${id}/scene-1.jpg`);
-    await secureOrderFiles(id); // twice is harmless: order files are not copied again
+    expect(o.filesSecuredAt).toBeTruthy();
+    const copies = bucket.count(`orders/${id}/`);
+    await secureOrderFiles(id); // done once: nothing is copied again
+    expect(bucket.count(`orders/${id}/`)).toBe(copies);
     expect((await getOrder(id))!.previewRefs).toHaveLength(2 + scenes.length);
+  });
+
+  it("copies that land after an erase are deleted, not kept (Codex review, stage 3 round 2)", async () => {
+    await transition(id, ["checkout"], "paid", "test");
+    bucket.hooks.beforeCopy = async () => {
+      await eraseOrder(id, "parent asked"); // the erase runs while the first copy is in flight
+    };
+    await secureOrderFiles(id);
+    expect(bucket.keys()).toEqual([neighbour]);
+    expect((await getOrder(id))!.photoRefs).toEqual([]);
   });
 });
 
@@ -160,8 +178,62 @@ describe("erasing an order (task 06)", () => {
     vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
     await updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_test_1", sessionUrl: "https://checkout.test/1", expiresAt: 1 } }));
     await eraseOrder(id, "");
-    expect(expire).toHaveBeenCalledWith("cs_test_1");
+    expect(checkout.expire).toHaveBeenCalledWith("cs_test_1");
     expect((await getOrder(id))!.stripe.sessionUrl).toBe("");
+  });
+
+  it("closes a session a lost checkout attempt may have created, and scrubs its stored parameters (Codex review, stage 3 round 2)", async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    const params = JSON.stringify({ mode: "payment", customer_email: "parent@site.test" });
+    await updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, pending: { attempt: 1, params } } }));
+    await eraseOrder(id, "");
+    expect(checkout.create.mock.calls[0][1]).toEqual({ idempotencyKey: `checkout:${id}:1` }); // same key: Stripe returns that session
+    expect(checkout.expire).toHaveBeenCalledWith("cs_test_replayed");
+    const o = (await getOrder(id))!;
+    expect(o.stripe.pending).toBeNull();
+    expect(JSON.stringify(o)).not.toContain("parent@site.test");
+  });
+
+  it("if Stripe can't be reached, nothing is erased yet and the erase can simply be run again", async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    await updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, pending: { attempt: 1, params: "{}" } } }));
+    checkout.create.mockRejectedValueOnce(Object.assign(new Error("network"), { statusCode: undefined }));
+    await expect(eraseOrder(id, "")).rejects.toThrow("network");
+    expect((await getOrder(id))!.erasedAt).toBeFalsy();
+    checkout.create.mockRejectedValueOnce(Object.assign(new Error("bad request"), { statusCode: 400 })); // no session for that key
+    await eraseOrder(id, "");
+    expect((await getOrder(id))!.erasedAt).toBeTruthy();
+  });
+
+  it("a worker that finishes a job during an erase deletes its own file (Codex review, stage 3 round 2)", async () => {
+    await transition(id, ["checkout"], "paid", "test");
+    await secureOrderFiles(id);
+    await startProduction(id);
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let n = 0;
+    const good: MediaInfo = { container: "mp4", codec: "h264", duration: (scenes.length * SHOT_MS) / 1000, width: 1472, height: 624, fps: 24, audioCodec: "aac" };
+    const provider: Provider = {
+      submit: async () => `req-${++n}`,
+      check: async () => ({ state: "done", url: "https://v3.fal.media/files/out.mp4" }),
+      keep: async (orderId, name, _url, ext) => {
+        await gate; // still downloading when the erase runs
+        const key = `orders/${orderId}/${name}.${ext}`;
+        bucket.add(key);
+        return `b2:${key}`;
+      },
+      discard: (ref) => eraseStored([ref]).then(() => undefined),
+      url: async (r) => r,
+      inspect: async () => good,
+    };
+    await advance(id, provider); // submits every clip and line
+    const collecting = advance(id, provider); // collects: stuck in keep
+    await new Promise((r) => setTimeout(r, 0));
+    await eraseOrder(id, "parent asked");
+    release();
+    const did = await collecting;
+    expect(did.some((d) => d.includes("discarded (order erased)"))).toBe(true);
+    expect(bucket.keys()).toEqual([neighbour]); // nothing the worker stored after the erase is left
   });
 
   it("counts provider copies it can't delete (they expire within 30 days)", async () => {

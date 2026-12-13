@@ -85,6 +85,8 @@ export interface Provider {
   check(kind: JobKind, requestId: string): Promise<{ state: "pending" } | { state: "done"; url: string } | { state: "failed"; error: string; transient: boolean }>;
   /** Copies a finished result to where the order keeps its files; returns its reference. */
   keep(orderId: string, name: string, url: string, ext: "jpg" | "mp4" | "mp3"): Promise<string>;
+  /** Deletes a kept file for good (every stored version): used when the order was erased while it was being kept. */
+  discard(ref: string): Promise<void>;
   /** A URL the provider can fetch, for a reference. */
   url(ref: string): Promise<string>;
   inspect(url: string): Promise<MediaInfo>;
@@ -332,8 +334,8 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         continue; // the result stays at the provider: collect it next time
       }
       const requestId = s.requestId;
-      await save(order.id, kind, shot, s.version, (x, pp, o) => {
-        if (x.status !== "running" || x.requestId !== requestId) return false;
+      const saved = await save(order.id, kind, shot, s.version, (x, pp, o) => {
+        if (o.erasedAt || x.status !== "running" || x.requestId !== requestId) return false;
         Object.assign(x, { status: "done", ref, error: "" });
         pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId, cents: 0, outcome: "done" });
         if (kind === "still") {
@@ -349,6 +351,12 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         }
         return true;
       });
+      if (!saved?.changed && (saved?.order ?? (await getOrder(order.id)))?.erasedAt) {
+        // The family's data was erased while this file was being stored: it must not outlive the erase.
+        await provider.discard(ref).catch((e) => console.error(`order ${order.id}: discarding ${ref} failed`, e));
+        did.push(`${kind} ${shot}: discarded (order erased)`);
+        continue;
+      }
       did.push(`${kind} ${shot}: done`);
     } else {
       const requestId = s.requestId;

@@ -4,6 +4,8 @@ import type { OrderContent } from "@/lib/orders";
 
 const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 1) }));
 vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
+const { secureOrderFiles } = vi.hoisted(() => ({ secureOrderFiles: vi.fn(async () => undefined) }));
+vi.mock("@/lib/privacy", async (original) => ({ ...(await original<typeof import("@/lib/privacy")>()), secureOrderFiles }));
 
 // The order desk shows children's photos and parents' emails: it must stay closed without the studio key.
 async function load(env: Record<string, string>) {
@@ -92,6 +94,17 @@ describe("order desk access (tasks 05, 06)", () => {
     const r = await cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }));
     expect(await r.json()).toMatchObject({ orders: 450, emails: 1, complete: true });
     expect(flushOutbox).toHaveBeenCalledWith(id);
+  });
+  it("the daily worker retries copying a paid order's files until it has worked (Codex review, stage 3 round 2)", async () => {
+    const { cron, orders, kv } = await load({ CRON_SECRET: "c-1" });
+    const { id } = await orders.orderForDraft("0123456789abcdef0123", content, "v1");
+    const { id: done } = await orders.orderForDraft("fedcba9876543210fedc", content, "v1");
+    await orders.updateOrder(id, (o) => ({ ...o, status: "paid" }));
+    await orders.updateOrder(done, (o) => ({ ...o, status: "paid", filesSecuredAt: "2026-12-13T00:00:00.000Z" }));
+    await kv.kv().set("orders:paid", JSON.stringify([id, done]));
+    secureOrderFiles.mockClear();
+    await cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }));
+    expect(secureOrderFiles.mock.calls).toEqual([[id]]);
   });
   it("the desk pages through paid orders, and can show every checkout", async () => {
     const { desk, studio, orders, kv } = await load({ STUDIO_KEY: "k-123" });

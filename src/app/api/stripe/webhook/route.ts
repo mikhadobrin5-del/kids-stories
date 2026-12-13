@@ -156,9 +156,10 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
     await updateOrder(order.id, (o) => ({ ...o, history: [...o.history, { at: at.toISOString(), status: o.status, note: "PAID AFTER ERASE: refund it" }] }));
   }
   runAfterResponse(async () => {
-    // Paid: the order's files move to its own folder now, before the 31-day preview cleanup or a "Delete my
-    // photos" click can remove them. A failure here is retried when the team starts production.
-    if (r.moved) await secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e));
+    // Paid: the order's files move to its own folder now, before the 31-day preview cleanup can remove them. It is
+    // a no-op once done (filesSecuredAt), so every paid event tries again until it has worked; the status page,
+    // the daily cron and production start try too.
+    await secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e));
     await flushOutbox(order.id);
   });
   return ok({ order: order.id, paid: r.moved });

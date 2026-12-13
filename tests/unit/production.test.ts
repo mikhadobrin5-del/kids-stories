@@ -58,6 +58,7 @@ function fake() {
       return { state: "done" as const, url: `https://v3.fal.media/files/out-${id}.${j.kind === "line" ? "mp3" : "mp4"}` };
     }),
     keep: vi.fn(async (_o: string, name: string, url: string) => `${url}#${name}`),
+    discard: vi.fn(async () => undefined),
     url: vi.fn(async (ref: string) => ref),
     inspect: vi.fn(async () => GOOD),
   };

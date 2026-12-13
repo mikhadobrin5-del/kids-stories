@@ -109,13 +109,16 @@ describe("Stripe webhook (task 04, Q05)", () => {
     expect((await listOrderIds("paid")).ids).toEqual([orderId]);
   });
 
-  it("moves the order's files into its own folder right after payment, once (task 06)", async () => {
-    const e = event("checkout.session.completed", session());
-    await send(e);
+  it("moves the order's files into its own folder after payment, and tries again on every paid event (task 06)", async () => {
+    secureOrderFiles.mockRejectedValueOnce(new Error("B2 down")); // the first copy fails
+    await send(event("checkout.session.completed", session()));
+    await flush();
+    // Stripe's next event for the same payment (or a retry) finds the order already paid and still tries again;
+    // once the copy has worked, the call is a no-op (filesSecuredAt, see tests/unit/privacy.test.ts).
     await send(event("checkout.session.async_payment_succeeded", session()));
     await flush();
-    expect(secureOrderFiles).toHaveBeenCalledTimes(1);
-    expect(secureOrderFiles).toHaveBeenCalledWith(orderId);
+    expect(secureOrderFiles).toHaveBeenCalledTimes(2);
+    expect(secureOrderFiles).toHaveBeenLastCalledWith(orderId);
   });
 
   it("a failure to move the files doesn't fail the payment, and the emails still go (task 06)", async () => {
