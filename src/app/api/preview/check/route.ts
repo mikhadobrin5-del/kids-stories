@@ -28,9 +28,11 @@ export async function POST(request: Request) {
     const out = (r.data as { output?: string })?.output ?? "";
     const score = parseFaceScore(out);
     if (score === null) console.error("face check: unreadable answer", out.slice(0, 200));
-    return Response.json({ score, pass: facePasses(score) });
+    return Response.json({ score, pass: facePasses(score), ...(score === null ? { note: out.slice(0, 200) } : {}) });
   } catch (e) {
     console.error("face check failed", e);
-    return Response.json({ score: null, pass: true });
+    const body = (e as { body?: unknown })?.body;
+    const note = `${e instanceof Error ? e.message : "failed"} ${body ? JSON.stringify(body).slice(0, 300) : ""}`.trim();
+    return Response.json({ score: null, pass: true, note });
   }
 }
