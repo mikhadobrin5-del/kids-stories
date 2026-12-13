@@ -108,7 +108,7 @@ export const STORIES: Story[] = [
     tagline: "A rocket, a lost little star, and a trip across the galaxy.",
     cover: "🚀",
     poster:
-      "the child stands on a small glowing moon in front of their shiny little rocket, the bubble helmet tucked under one arm, a friendly glowing little star floating next to them, colourful planets and the galaxy behind",
+      "the child stands on a small glowing moon in front of their shiny little rocket (plain spacesuit patches with stars and planets, no real space-agency logos), the bubble helmet tucked under one arm, a friendly glowing little star floating next to them, colourful planets and the galaxy behind",
     theme: "from-indigo-600 via-violet-600 to-fuchsia-500",
     sparkles: ["⭐", "🪐", "✨", "🌙"],
     outfit:
