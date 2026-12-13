@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MemoryKv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, orderForDraft, transition } from "@/lib/orders";
-import { checkoutDraftId, startOverPatch } from "@/lib/draft-id";
+import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, startOverPatch } from "@/lib/draft-id";
 
 // The preview page ties a preview to its order by the draft id (one order per draft). Codex review, stage 3 round 8:
 // a family that paid in one tab and then started over with new photos in another must get a new order.
@@ -50,5 +50,21 @@ describe("draft ids on the preview page", () => {
     expect(checkoutDraftId({ id: "tab-b", photoRefs: photos }, { id: "tab-a", photoRefs: [...photos] })).toBe("tab-a");
     expect(checkoutDraftId({ id: "tab-b", photoRefs: photos }, null)).toBe("tab-b");
     expect(checkoutDraftId({ id: "tab-b", photoRefs: photos }, { id: 42, photoRefs: photos })).toBe("tab-b");
+  });
+});
+
+describe("preview jobs per draft (Codex review, stage 4)", () => {
+  it("deleting one story's preview sends only that draft's jobs, never another story's", () => {
+    const a = crypto.randomUUID(); // story A's draft, previewed first
+    const b = crypto.randomUUID(); // story B's, opened next without a page reload
+    notePolledJob(a, "job-a1");
+    notePolledJob(a, "job-a2");
+    notePolledJob(b, "job-b1");
+    expect(polledJobs(b)).toEqual(["job-b1"]);
+    forgetPolledJobs(b); // B deleted
+    expect(polledJobs(b)).toEqual([]);
+    expect(polledJobs(a)).toEqual(["job-a1", "job-a2"]); // A keeps its own
+    notePolledJob("", "job-x"); // a job before the draft had an id is nobody's
+    expect(polledJobs("")).toEqual([]);
   });
 });

@@ -9,7 +9,7 @@ import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSa
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
-import { checkoutDraftId, startOverPatch } from "@/lib/draft-id";
+import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, startOverPatch } from "@/lib/draft-id";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -117,9 +117,6 @@ const blank = (): Draft => ({
   savedAt: 0,
 });
 
-/** Jobs polled since this page loaded; saved into the draft (`jobs`) with its next update. */
-const seenJobs = new Set<string>();
-
 /** A copy of `shots` with shot `i` replaced (holes filled in, so it survives JSON). */
 function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
   const out = Array.from({ length: Math.max(shots.length, i + 1) }, (_, k): Clip => shots[k] ?? { state: "idle" });
@@ -202,7 +199,7 @@ function draftRefs(d: Draft): string[] {
 
 /** Every job of this draft, finished or still running (its result may land in our bucket after a delete). */
 function draftJobs(d: Draft): string[] {
-  const all = [...(d.jobs ?? []), ...seenJobs, d.avatarJob, ...d.sceneJobs, ...(d.portraitJobs ?? []), d.clip?.job, ...(d.shots ?? []).map((s) => s.job)];
+  const all = [...(d.jobs ?? []), ...polledJobs(d.id), d.avatarJob, ...d.sceneJobs, ...(d.portraitJobs ?? []), d.clip?.job, ...(d.shots ?? []).map((s) => s.job)];
   return [...new Set(all.filter((j): j is string => Boolean(j)))];
 }
 
@@ -218,9 +215,10 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
   return data as T;
 }
 
-async function waitFor(requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
+/** Polls a preview job of draft `owner` until it is done. */
+async function waitFor(owner: string, requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
   if (!requestId) throw new JobFailed("This picture couldn't be sent to the studio."); // the server couldn't submit it
-  seenJobs.add(requestId);
+  notePolledJob(owner, requestId); // saved into that draft (`jobs`) with its next update
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     await sleep(kind === "video" ? 5000 : 2500);
@@ -244,9 +242,9 @@ async function faceCheck(photoRefs: string[], imageRef: string): Promise<Face> {
 type SceneOrder = { avatarRef: string; photoRefs: string[]; story: string; look: Look; age: number | null; only: string[] };
 
 /** Paint one scene once more (same prompt, new seed) and wait for it. */
-async function paintScene(order: SceneOrder, alive: () => boolean): Promise<Asset> {
+async function paintScene(owner: string, order: SceneOrder, alive: () => boolean): Promise<Asset> {
   const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", order);
-  return waitFor(r.jobs[0].requestId, "image", 4 * 60_000, alive);
+  return waitFor(owner, r.jobs[0].requestId, "image", 4 * 60_000, alive);
 }
 
 /**
@@ -290,7 +288,8 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       // A draft gets its id the first time it is saved, so every tab that later opens it shares one order.
       if (!next.id) next.id = crypto.randomUUID();
       draftForRequests = next.id;
-      if (seenJobs.size) next.jobs = [...new Set([...(next.jobs ?? []), ...seenJobs])].slice(-100);
+      const polled = polledJobs(next.id); // only this draft's
+      if (polled.length) next.jobs = [...new Set([...(next.jobs ?? []), ...polled])].slice(-100);
       dRef.current = next;
       setD(next);
       try {
@@ -337,7 +336,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           update({ avatarJob: job });
         }
         try {
-          const hero = await waitFor(job, "image", 4 * 60_000, alive);
+          const hero = await waitFor(dRef.current.id, job, "image", 4 * 60_000, alive);
           if (!alive()) return;
           update({ avatar: hero });
         } catch (e) {
@@ -366,11 +365,11 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       await Promise.all(
         jobs.map(async (job, i) => {
           if (dRef.current.scenes[i]) return;
-          const first = await waitFor(job, "image", 4 * 60_000, alive).catch(() => null);
+          const first = await waitFor(dRef.current.id, job, "image", 4 * 60_000, alive).catch(() => null);
           if (!alive()) return;
           const c = dRef.current;
           const order = { avatarRef: c.avatar!.ref, photoRefs: c.photoRefs, story: story.slug, look: c.look, age: c.age, only: [story.scenes[i].key] };
-          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(order, alive)) : null;
+          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(c.id, order, alive)) : null;
           if (!alive()) return;
           update((cur) => ({
             scenes: cur.scenes.map((v, j) => (j === i ? (kept?.asset ?? false) : v)),
@@ -387,7 +386,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   const resumeClip = useCallback(
     async (job: string) => {
       try {
-        const v = await waitFor(job, "video", 8 * 60_000, () => run.current >= 0);
+        const v = await waitFor(dRef.current.id, job, "video", 8 * 60_000, () => run.current >= 0);
         update({ clip: { state: "done", url: v.url, job } });
       } catch {
         if (run.current >= 0) update({ clip: { state: "failed" } });
@@ -400,7 +399,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     async (i: number, job: string) => {
       const mine = (c: Draft) => c.shots[i]?.job === job; // ignore it if the preview was redone meanwhile
       try {
-        const v = await waitFor(job, "video", 12 * 60_000, () => run.current >= 0);
+        const v = await waitFor(dRef.current.id, job, "video", 12 * 60_000, () => run.current >= 0);
         update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "done", url: v.url, job }) } : {}));
       } catch {
         if (run.current >= 0) update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "failed" }) } : {}));
@@ -411,7 +410,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
 
   const resumePortrait = useCallback(
     async (i: number, job: string) => {
-      const asset = await waitFor(job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
+      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
       update((c) => (c.portraitJobs[i] === job ? { portraits: c.portraits.map((v, j) => (j === i ? asset : v)) } : {}));
     },
     [update],
@@ -587,7 +586,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       update({ error: e instanceof Error ? e.message : "We couldn't delete everything right now. Please try again." });
       return;
     }
-    seenJobs.clear();
+    forgetPolledJobs(dRef.current.id);
     startOver();
     update({ jobs: [] });
   }
@@ -660,7 +659,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       });
       const job = r.jobs[0].requestId;
       update((cur) => ({ sceneJobs: story.scenes.map((_, j) => (j === i ? job : (cur.sceneJobs[j] ?? ""))) }));
-      const asset = await waitFor(job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
+      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
       const face = asset ? await faceCheck(c.photoRefs, asset.ref) : null;
       update((cur) =>
         cur.sceneJobs[i] === job

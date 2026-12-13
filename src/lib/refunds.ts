@@ -66,9 +66,14 @@ export async function refundOrder(orderId: string, reason = "", now = Date.now()
       { payment_intent: claim.order.stripe.paymentIntent, reason: "requested_by_customer", metadata: { order_id: orderId } },
       { idempotencyKey: `refund:${orderId}:${attempt}` },
     );
-    await updateOrder(orderId, (o) =>
-      o.refundRequest?.attempt === attempt ? { ...o, refundRequest: { ...o.refundRequest, status: "sent", refundId: r.id, error: "" } } : null,
-    ).catch((e) => console.error(`order ${orderId}: refund ${r.id} sent, not marked`, e)); // the webhook records it too
+    await updateOrder(orderId, (o) => {
+      if (o.refundRequest?.attempt !== attempt) return null;
+      // Its refund.failed event may have come in while we waited for this answer (before the request knew the
+      // refund's id): then the attempt is over, and the next click must be able to try again (Codex review, stage 4).
+      const known = o.refunds?.find((x) => x.id === r.id)?.status ?? r.status ?? "";
+      const dead = known === "failed" || known === "canceled";
+      return { ...o, refundRequest: { ...o.refundRequest, status: dead ? "failed" : "sent", refundId: r.id, error: dead ? `refund ${known}` : "" } };
+    }).catch((e) => console.error(`order ${orderId}: refund ${r.id} sent, not marked`, e)); // the webhook records it too
     // Stripe has the refund: recording it here is a head start on its webhook, which records it anyway.
     await recordRefund(orderId, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: claim.order.stripe.paymentIntent, created: r.created, livemode: liveMode() }).catch(
       (e) => console.error(`order ${orderId}: recording refund ${r.id} failed, the webhook will`, e),

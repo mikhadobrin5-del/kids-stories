@@ -29,3 +29,23 @@ export function checkoutDraftId(current: { id: string; photoRefs: string[] }, sa
   const same = Array.isArray(saved?.photoRefs) && JSON.stringify(saved.photoRefs) === JSON.stringify(current.photoRefs);
   return same && typeof saved?.id === "string" && saved.id ? saved.id : current.id;
 }
+
+/**
+ * Preview jobs this page has polled, per draft. "Delete my photos" fences and deletes the jobs it sends, so it must
+ * send only that draft's: client-side navigation keeps this module alive while the family moves between stories,
+ * each with its own draft, and another draft's pictures must survive (Codex review, stage 4).
+ */
+const polled = new Map<string, Set<string>>();
+
+export function notePolledJob(draftId: string, jobId: string): void {
+  if (!draftId || !jobId) return;
+  const set = polled.get(draftId) ?? new Set<string>();
+  set.add(jobId);
+  polled.set(draftId, set);
+}
+
+export const polledJobs = (draftId: string): string[] => [...(polled.get(draftId) ?? [])];
+
+export function forgetPolledJobs(draftId: string): void {
+  polled.delete(draftId);
+}

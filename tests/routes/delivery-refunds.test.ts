@@ -207,6 +207,21 @@ describe("refunds (task 07, Q07)", () => {
     expect(refunds.create.mock.calls.map((c) => c[1].idempotencyKey)).toEqual([`refund:${id}:1`, `refund:${id}:2`]);
   });
 
+  it("a refund that fails while its click waits for Stripe's answer can be tried again (Codex review, stage 4)", async () => {
+    refunds.create.mockImplementationOnce(async (p: { payment_intent: string }) => {
+      // refund.failed reaches the webhook before the API answers.
+      const failed = { object: "refund", id: "re_slow", amount: 3900, currency: "usd", status: "failed", payment_intent: p.payment_intent, metadata: { order_id: id } };
+      expect((await signed("refund.failed", failed)).status).toBe(200);
+      return { id: "re_slow", amount: 3900, currency: "usd", status: "pending", payment_intent: p.payment_intent };
+    });
+    await refundOrder(id);
+    const o = (await getOrder(id))!;
+    expect(o.refundRequest).toMatchObject({ status: "failed", refundId: "re_slow" });
+    expect(o.refunds).toEqual([expect.objectContaining({ id: "re_slow", status: "failed" })]); // the late "pending" answer didn't undo it
+    expect(await refundOrder(id)).toMatchObject({ ok: true, status: "succeeded" }); // the team can try again
+    expect(refunds.create.mock.calls.map((c) => c[1].idempotencyKey)).toEqual([`refund:${id}:1`, `refund:${id}:2`]);
+  });
+
   it("records refunds from Stripe's events once, including one made in the Stripe dashboard", async () => {
     const refund = { object: "refund", id: "re_dash", amount: 1000, currency: "usd", status: "succeeded", payment_intent: "pi_1", metadata: {} };
     expect((await signed("refund.created", refund)).status).toBe(200);
