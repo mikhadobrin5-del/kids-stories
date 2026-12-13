@@ -1,5 +1,6 @@
 import { VOICE_MODEL, falClient, firstAudioUrl } from "@/lib/ai";
-import { guard } from "@/lib/guard";
+import { COST_CENTS } from "@/lib/budget";
+import { admit } from "@/lib/guard";
 import { storeResult } from "@/lib/storage";
 import { type Lang, getStory, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
@@ -12,8 +13,6 @@ const NAME = /^[\p{L}][\p{L}\p{M} .'-]{0,39}$/u;
 // One call per film (~600 characters, about $0.06). Lines are made in parallel, each knowing
 // its neighbours so the voice flows from scene to scene.
 export async function POST(request: Request) {
-  const refused = guard(request, "voice");
-  if (refused) return refused;
   const body = (await request.json().catch(() => null)) as { story?: unknown; lang?: unknown; name?: unknown; voice?: unknown } | null;
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
@@ -23,6 +22,8 @@ export async function POST(request: Request) {
   const voice = VOICES.find((v) => v === body?.voice) ?? VOICES[0];
 
   const lines = story.scenes.map((sc) => personalize(lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption, name));
+  const ticket = await admit(request, "voice", "studio", COST_CENTS.voiceLine * lines.length);
+  if (ticket.refused) return ticket.refused;
   try {
     const fal = falClient();
     const urls = await Promise.all(

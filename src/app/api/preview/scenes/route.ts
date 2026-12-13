@@ -1,5 +1,6 @@
 import { IMAGE_MODEL, falClient, parseAge, parseLook, posterPrompt, scenePrompt } from "@/lib/ai";
-import { guard } from "@/lib/guard";
+import { COST_CENTS } from "@/lib/budget";
+import { admit } from "@/lib/guard";
 import { isRef, readPhotoRefs, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -22,11 +23,17 @@ export async function POST(request: Request) {
   const only = Array.isArray(body?.only) ? story.scenes.filter((s) => (body.only as unknown[]).includes(s.key)) : null;
   if (only && !only.length) return Response.json({ error: "Unknown scene." }, { status: 400 });
   const poster = body?.poster === true;
-  const refused = guard(request, poster || (only && only.length === 1) ? "repaint" : "scenes");
-  if (refused) return refused;
   if (!isRef(body?.avatarRef)) return Response.json({ error: "Invalid character image." }, { status: 400 });
   const photos = Array.isArray(body?.photoRefs) ? readPhotoRefs(body) : [];
   if (photos === null) return Response.json({ error: "Invalid photos." }, { status: 400 });
+  // Scenes and single repaints are the free preview; the story poster is a studio tool.
+  const ticket = await admit(
+    request,
+    poster || (only && only.length === 1) ? "repaint" : "scenes",
+    poster ? "studio" : "free",
+    COST_CENTS.image * (poster ? 1 : (only ?? story.scenes).length),
+  );
+  if (ticket.refused) return ticket.refused;
   const look = parseLook(body?.look);
   const age = parseAge(body?.age);
 
@@ -62,6 +69,7 @@ export async function POST(request: Request) {
     return Response.json({ jobs });
   } catch (e) {
     console.error("scene submit failed", e);
+    await ticket.giveBack();
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
 }

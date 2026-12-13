@@ -1,11 +1,12 @@
 import type { Metadata } from "next";
 import LegalPage from "@/components/LegalPage";
-import { BRAND, COMPANY, SUPPORT_EMAIL } from "@/lib/offers";
+import SupportEmail from "@/components/SupportEmail";
+import { BRAND, COMPANY } from "@/lib/offers";
 
 export const metadata: Metadata = { title: "Privacy Policy" };
 
 export default function Privacy() {
-  const mail = <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>;
+  const mail = <SupportEmail />;
   return (
     <LegalPage title="Privacy Policy" updated="November 29, 2026">
       <p>

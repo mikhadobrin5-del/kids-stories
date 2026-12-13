@@ -1,0 +1,47 @@
+import { describe, expect, it, vi } from "vitest";
+import { MemoryKv, RestKv } from "@/lib/kv";
+
+describe("MemoryKv", () => {
+  it("counts, expires and sets only if absent", async () => {
+    vi.useFakeTimers();
+    const kv = new MemoryKv();
+    expect(await kv.incrBy("c", 5, 10)).toBe(5);
+    expect(await kv.incrBy("c", -2, 10)).toBe(3);
+    vi.advanceTimersByTime(11_000);
+    expect(await kv.get("c")).toBeNull();
+    expect(await kv.set("k", "a", { onlyIfAbsent: true })).toBe(true);
+    expect(await kv.set("k", "b", { onlyIfAbsent: true })).toBe(false);
+    expect(await kv.get("k")).toBe("a");
+    await kv.del("k");
+    expect(await kv.get("k")).toBeNull();
+    vi.useRealTimers();
+  });
+});
+
+describe("RestKv", () => {
+  it("speaks the Upstash pipeline API and keeps the first TTL of a counter", async () => {
+    const fetcher = vi.fn(async (url: string | URL | Request, init?: RequestInit) => {
+      void url;
+      const cmds = JSON.parse(String(init?.body)) as string[][];
+      return Response.json(cmds.map((c) => ({ result: c[0] === "INCRBY" ? 7 : c[0] === "GET" ? "x" : "OK" })));
+    });
+    const kv = new RestKv("https://kv.test/", "tok", fetcher as unknown as typeof fetch);
+    expect(await kv.incrBy("budget:free:2026-12-13", 7, 172800)).toBe(7);
+    const [url, init] = fetcher.mock.calls[0];
+    expect(url).toBe("https://kv.test/pipeline");
+    expect((init?.headers as Record<string, string>).Authorization).toBe("Bearer tok");
+    expect(JSON.parse(String(init?.body))).toEqual([
+      ["SET", "budget:free:2026-12-13", "0", "EX", "172800", "NX"],
+      ["INCRBY", "budget:free:2026-12-13", "7"],
+    ]);
+    expect(await kv.get("k")).toBe("x");
+    expect(await kv.set("k", "v", { onlyIfAbsent: true, ttlSeconds: 60 })).toBe(true);
+    expect(JSON.parse(String(fetcher.mock.calls[2][1]?.body))).toEqual([["SET", "k", "v", "EX", "60", "NX"]]);
+  });
+  it("throws on errors so callers can fall back", async () => {
+    const kv = new RestKv("https://kv.test", "tok", (async () => Response.json([{ error: "WRONGTYPE" }])) as unknown as typeof fetch);
+    await expect(kv.get("k")).rejects.toThrow("WRONGTYPE");
+    const down = new RestKv("https://kv.test", "tok", (async () => new Response("", { status: 500 })) as unknown as typeof fetch);
+    await expect(down.get("k")).rejects.toThrow("kv 500");
+  });
+});

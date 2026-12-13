@@ -1,4 +1,6 @@
 import "server-only";
+import { type Pot, refund, reserve } from "@/lib/budget";
+import { isStudio } from "@/lib/studio";
 
 // Lightweight abuse protection for the endpoints that spend money (AI generations).
 // - Same-origin check: browsers always send Origin on POST, so other sites can't drive our API.
@@ -21,6 +23,7 @@ export const LIMITS = {
   music: 3, // composing a story's soundtrack (done once per story, then pinned in stories.ts)
   check: 80, // face check of a painted scene (a preview checks 5–6, plus retakes)
   checkout: 30,
+  studioLogin: 10, // guesses at the studio key
 } as const;
 
 function clientIp(request: Request): string {
@@ -62,4 +65,27 @@ export function guard(request: Request, action: keyof typeof LIMITS): Response |
     );
   }
   return null;
+}
+
+export type Admission = { refused: Response } | { refused: null; giveBack: () => Promise<void> };
+
+const OVER: Record<Pot, string> = {
+  free: "We've made all of today's free previews. Please come back tomorrow: everything you entered is saved on this device.",
+  studio: "Today's studio budget is used up. It resets at midnight UTC (DAILY_STUDIO_BUDGET_USD).",
+};
+
+/**
+ * For endpoints that spend money: same-origin and per-IP limits (guard), the studio key for studio tools,
+ * then a reservation of `cents` from today's budget. Call `giveBack()` if the paid call is never submitted.
+ */
+export async function admit(request: Request, action: keyof typeof LIMITS, pot: Pot, cents: number): Promise<Admission> {
+  const refused = guard(request, action);
+  if (refused) return { refused };
+  if (pot === "studio" && !isStudio(request)) {
+    return { refused: Response.json({ error: "The studio is locked. Open /studio and enter the studio key.", code: "studio_locked" }, { status: 401 }) };
+  }
+  if (!(await reserve(pot, cents))) {
+    return { refused: Response.json({ error: OVER[pot], code: "daily_limit" }, { status: 503 }) };
+  }
+  return { refused: null, giveBack: () => refund(pot, cents).catch(() => undefined) };
 }

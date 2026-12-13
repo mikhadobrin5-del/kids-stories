@@ -1,12 +1,19 @@
 import Link from "next/link";
-import { OFFERS, formatUsd, perMovie } from "@/lib/offers";
+import { MOVIE, MOVIE_POINTS, OFFERS, PACK_ENABLED, perMovie, usd } from "@/lib/offers";
+import { CLOSED_NOTE, sales } from "@/lib/sales";
 import { STORIES } from "@/lib/stories";
 
-const STEPS = [
+const steps = (open: boolean) => [
   { icon: "🗺️", title: "Pick an adventure", text: "Christmas with Santa, space, the deep blue sea, or a valley of friendly dinosaurs." },
   { icon: "📸", title: "Add a few photos", text: "A close-up, a smile and a full-length photo give the best likeness. No account needed." },
   { icon: "✨", title: "Meet the hero", text: "In about two minutes, see your child as the hero, the movie's scenes and a trailer." },
-  { icon: "🍿", title: "Get the full movie", text: "Love it? The narrated movie with music arrives by email within 48 hours." },
+  {
+    icon: "🍿",
+    title: "Get the full movie",
+    text: open
+      ? `Love it? Order the narrated movie (${MOVIE.length.toLowerCase()}) for ${usd(OFFERS.single.priceCents)}, delivered within ${MOVIE.deliveryHours} hours.`
+      : `Ordering opens soon: the narrated movie (${MOVIE.length.toLowerCase()}) for ${usd(OFFERS.single.priceCents)}, delivered within ${MOVIE.deliveryHours} hours.`,
+  },
 ];
 
 const FAQ = [
@@ -20,16 +27,20 @@ const FAQ = [
   ],
   [
     "What do I get when I order?",
-    "A personalized animated movie starring your child, with narration and music, delivered by email within 48 hours as a private link and a download. Watch it on a phone, tablet or TV and keep it forever.",
+    `A personalized animated movie starring your child: ${MOVIE.length.toLowerCase()}, ${MOVIE.scenes.toLowerCase()}, ${MOVIE.voice.toLowerCase()}, with original music. It arrives by email within ${MOVIE.deliveryHours} hours as an ${MOVIE.format.replace("+", "and a")}. One payment of ${usd(OFFERS.single.priceCents)}, no subscription.`,
   ],
   [
     "What if we don't love it?",
     "Tell us within 14 days of delivery. We'll make it right, or refund you in full. No awkward questions.",
   ],
-  [
-    "How does the 3-movie pack work?",
-    "Order once and you have three movies. After checkout, simply reply to the confirmation email with the two other stories you'd like (for the same child or a sibling).",
-  ],
+  ...(PACK_ENABLED
+    ? [
+        [
+          "How does the 3-movie pack work?",
+          "Order once and you have three movies. After checkout, simply reply to the confirmation email with the two other stories you'd like (for the same child or a sibling).",
+        ] as const,
+      ]
+    : []),
   [
     "Is my child's photo safe?",
     "Yes. It's used only to make your child's preview and movie. We never sell or share it, never publish it, and never use it to train AI. The photo is deleted automatically within 31 days, or sooner if you ask.",
@@ -37,6 +48,7 @@ const FAQ = [
 ] as const;
 
 export default function Home() {
+  const open = sales().open;
   return (
     <>
       {/* HERO */}
@@ -67,7 +79,7 @@ export default function Home() {
             </div>
             <ul className="mt-7 flex flex-wrap justify-center gap-x-5 gap-y-2 text-sm font-bold text-muted lg:justify-start">
               <li>⏱️ Preview in ~2 min</li>
-              <li>💳 Pay only if you love it</li>
+              <li>{open ? "💳 Pay only if you love it" : "🎟️ Ordering opens soon"}</li>
               <li>🔒 Photo auto-deleted</li>
             </ul>
           </div>
@@ -163,7 +175,7 @@ export default function Home() {
       <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-14">
         <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">From a few photos to their own movie</h2>
         <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          {STEPS.map((s, i) => (
+          {steps(open).map((s, i) => (
             <li key={s.title} className="card relative p-6">
               <span className="absolute top-4 right-5 font-display text-4xl font-bold text-black/5">{i + 1}</span>
               <span className="grid h-12 w-12 place-items-center rounded-2xl bg-orange-50 text-2xl">{s.icon}</span>
@@ -178,33 +190,40 @@ export default function Home() {
       <section id="pricing" className="mx-auto max-w-4xl scroll-mt-20 px-4 py-14">
         <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">Simple pricing</h2>
         <p className="mt-2 text-center text-muted">The preview is always free. Pay only when you want the full movie.</p>
-        <div className="mt-8 grid gap-5 sm:grid-cols-2">
+        {!open && (
+          <p className="mx-auto mt-5 max-w-xl rounded-2xl bg-amber-50 p-4 text-center font-bold text-amber-900">🎟️ {CLOSED_NOTE}</p>
+        )}
+        <div className={`mx-auto mt-8 grid gap-5 ${PACK_ENABLED ? "sm:grid-cols-2" : "max-w-md"}`}>
           <div className="card p-7">
             <p className="font-display text-xl font-bold">One movie</p>
-            <p className="mt-2 font-display text-5xl font-bold">{formatUsd(OFFERS.single.priceCents)}</p>
-            <ul className="mt-5 space-y-2 text-muted">
-              <li>✅ Your child as the hero</li>
-              <li>✅ Narration and music</li>
-              <li>✅ HD download + private link</li>
-              <li>✅ Delivered within 48 hours</li>
-            </ul>
-          </div>
-          <div className="card relative p-7 ring-2 ring-accent">
-            <span className="absolute -top-3 right-6 rounded-full bg-gradient-to-r from-accent to-accent-2 px-3 py-1 text-xs font-extrabold text-white">
-              BEST VALUE
-            </span>
-            <p className="font-display text-xl font-bold">3-movie pack</p>
             <p className="mt-2 font-display text-5xl font-bold">
-              {formatUsd(OFFERS.pack3.priceCents)}{" "}
-              <span className="text-base font-extrabold text-accent">{perMovie("pack3")} per movie</span>
+              {usd(OFFERS.single.priceCents)} <span className="text-base font-extrabold text-muted">once</span>
             </p>
             <ul className="mt-5 space-y-2 text-muted">
-              <li>✅ Everything in one movie</li>
-              <li>✅ Any 3 stories, any of your kids</li>
-              <li>✅ Perfect for birthdays and holidays</li>
-              <li>✅ Love it or your money back</li>
+              {MOVIE_POINTS.map((p) => (
+                <li key={p}>{p}</li>
+              ))}
             </ul>
+            <p className="mt-4 text-xs text-muted">One-time payment in US dollars. No subscription.</p>
           </div>
+          {PACK_ENABLED && (
+            <div className="card relative p-7 ring-2 ring-accent">
+              <span className="absolute -top-3 right-6 rounded-full bg-gradient-to-r from-accent to-accent-2 px-3 py-1 text-xs font-extrabold text-white">
+                BEST VALUE
+              </span>
+              <p className="font-display text-xl font-bold">3-movie pack</p>
+              <p className="mt-2 font-display text-5xl font-bold">
+                {usd(OFFERS.pack3.priceCents)}{" "}
+                <span className="text-base font-extrabold text-accent">{perMovie("pack3")} per movie</span>
+              </p>
+              <ul className="mt-5 space-y-2 text-muted">
+                <li>✅ Everything in one movie, three times</li>
+                <li>✅ Any 3 stories, any of your kids</li>
+                <li>✅ Perfect for birthdays and holidays</li>
+                <li>✅ Love it or your money back</li>
+              </ul>
+            </div>
+          )}
         </div>
         <div className="mt-8 text-center">
           <Link href="#stories" className="btn btn-primary px-8 text-lg">

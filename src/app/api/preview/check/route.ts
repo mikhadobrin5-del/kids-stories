@@ -1,5 +1,6 @@
 import { CHECK_MODEL, FACE_CHECK_PROMPT, facePasses, falClient, parseFaceScore } from "@/lib/ai";
-import { guard } from "@/lib/guard";
+import { COST_CENTS } from "@/lib/budget";
+import { admit } from "@/lib/guard";
 import { isRef, readPhotoRefs, toUrl } from "@/lib/storage";
 
 export const maxDuration = 60;
@@ -8,11 +9,11 @@ export const maxDuration = 60;
 // A vision model scores it 0–10 (about $0.002). The browser quietly repaints a scene that scores low
 // before the family sees it. Fails open: when the check can't run, the scene passes.
 export async function POST(request: Request) {
-  const refused = guard(request, "check");
-  if (refused) return refused;
   const body = (await request.json().catch(() => null)) as { photoRefs?: unknown; imageRef?: unknown } | null;
   const photos = readPhotoRefs(body);
   if (!photos || !isRef(body?.imageRef)) return Response.json({ error: "Invalid images." }, { status: 400 });
+  const ticket = await admit(request, "check", "free", COST_CENTS.check);
+  if (ticket.refused) return ticket.refused;
 
   try {
     const urls = await Promise.all([...photos, body.imageRef].map((r) => toUrl(r)));

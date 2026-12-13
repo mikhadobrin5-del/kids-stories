@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { Suspense } from "react";
 import ClearDrafts from "@/components/ClearDrafts";
-import { SUPPORT_EMAIL } from "@/lib/offers";
+import SupportEmail from "@/components/SupportEmail";
 import { getStory } from "@/lib/stories";
 import { stripe } from "@/lib/stripe";
 
@@ -66,7 +66,11 @@ export default function Success(props: PageProps<"/success">) {
           </li>
         </ol>
         <p className="mt-6 text-sm text-muted">
-          Questions or a change? Email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+          Questions or a change? Email{" "}
+          <span className="underline">
+            <SupportEmail fallback="us by replying to your confirmation email" />
+          </span>
+          .
         </p>
         <Link href="/" className="btn btn-primary mt-6">
           Back to the stories

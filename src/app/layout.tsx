@@ -74,9 +74,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Link href="/terms" className="hover:text-foreground">
                 Terms of Service
               </Link>
-              <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-foreground">
-                Contact
-              </a>
+              {SUPPORT_EMAIL && (
+                <a href={`mailto:${SUPPORT_EMAIL}`} className="hover:text-foreground">
+                  Contact
+                </a>
+              )}
             </div>
             <p className="text-xs sm:col-span-2">
               © 2026 {COMPANY} All rights reserved. {BRAND} is a service of {COMPANY}

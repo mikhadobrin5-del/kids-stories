@@ -1,5 +1,6 @@
 import { IMAGE_MODEL, avatarPrompt, falClient, parseAge, parseLook } from "@/lib/ai";
-import { guard } from "@/lib/guard";
+import { COST_CENTS } from "@/lib/budget";
+import { admit } from "@/lib/guard";
 import { readPhotoRefs, toUrl } from "@/lib/storage";
 
 // Step 1 of the preview: turn the photo(s) into the hero portrait. Returns queue job ids to poll.
@@ -13,10 +14,11 @@ export async function POST(request: Request) {
     count?: unknown;
   } | null;
   const count = typeof body?.count === "number" ? Math.min(4, Math.max(1, Math.round(body.count))) : 1;
-  const refused = guard(request, count > 1 ? "portraits" : "avatar");
-  if (refused) return refused;
   const refs = readPhotoRefs(body);
   if (!refs) return Response.json({ error: "Please add 1 to 4 photos." }, { status: 400 });
+  // One portrait is part of the free preview; several variants at once is a studio tool.
+  const ticket = await admit(request, count > 1 ? "portraits" : "avatar", count > 1 ? "studio" : "free", COST_CENTS.image * count);
+  if (ticket.refused) return ticket.refused;
   const look = parseLook(body?.look);
   const age = parseAge(body?.age);
 
@@ -40,6 +42,7 @@ export async function POST(request: Request) {
     return Response.json({ requestId: requestIds[0], requestIds });
   } catch (e) {
     console.error("avatar submit failed", e);
+    await ticket.giveBack();
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
 }

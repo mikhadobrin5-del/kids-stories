@@ -1,5 +1,6 @@
 import { MUSIC_MODEL, falClient, firstAudioUrl } from "@/lib/ai";
-import { guard } from "@/lib/guard";
+import { COST_CENTS } from "@/lib/budget";
+import { admit } from "@/lib/guard";
 import { storeResult } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -12,8 +13,8 @@ export async function POST(request: Request) {
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   if (!story?.music) return Response.json({ error: "This story has no soundtrack yet." }, { status: 400 });
   if (story.music.url) return Response.json({ url: story.music.url });
-  const refused = guard(request, "music");
-  if (refused) return refused;
+  const ticket = await admit(request, "music", "studio", COST_CENTS.music);
+  if (ticket.refused) return ticket.refused;
 
   try {
     const r = await falClient().subscribe(MUSIC_MODEL, {

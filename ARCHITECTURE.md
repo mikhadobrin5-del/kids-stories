@@ -1,6 +1,6 @@
 # Architecture
 
-State as of 2026-12-13 (`main` at PR #7). Sections marked **Gap** are open launch tasks, numbered as in [TASKS.md](TASKS.md).
+State as of 2026-12-13: `main` at PR #7 plus branch `audit/p0` (launch audit stages). Sections marked **Gap** are open launch tasks, numbered as in [TASKS.md](TASKS.md).
 
 ## Stack
 
@@ -30,22 +30,41 @@ There is no database. The family's work in progress (the "draft") lives in the b
 
 ### API (all `POST` unless noted)
 
-| Path | Does | Paid call | Limit (per IP per hour, `src/lib/guard.ts`) |
+Paid endpoints go through `admit()` (`src/lib/guard.ts`): same-origin check, per-IP hourly limit, the studio key for
+studio tools, then a reservation of the call's estimated cost from today's budget (see "Spend control").
+
+| Path | Does | Budget pot · reserved | Limit (per IP per hour) |
 | --- | --- | --- | --- |
 | `/api/upload` | Stores one photo (browser already downscaled it to ≤1600 px JPEG) | — | upload 20 |
-| `/api/preview/avatar` | Submits the hero portrait job (`count` 1–4 variants) | image | avatar 10 / portraits 6 |
-| `/api/preview/scenes` | Submits all story scenes, one scene (`only`) or the poster (`poster`) | image × 5–6 | scenes 10 / repaint 30 |
-| `/api/preview/check` | Face check of a painted scene against the photos (vision LLM, 0–10) | vision | check 80 |
-| `/api/preview/clip` | Animates one frame: 5 s teaser, or 10 s studio shot (`long`) | video | clip 4 / film 16 |
+| `/api/preview/avatar` | Submits the hero portrait job; `count` 2–4 variants is a studio tool | free 4¢ · studio 4¢ × count | avatar 10 / portraits 6 |
+| `/api/preview/scenes` | Submits all story scenes, one scene (`only`) or the poster (`poster`, studio) | free 4¢ × scenes · studio 4¢ | scenes 10 / repaint 30 |
+| `/api/preview/check` | Face check of a painted scene against the photos (vision LLM, 0–10) | free 1¢ | check 80 |
+| `/api/preview/clip` | Animates one frame: 5 s teaser, or 10 s studio shot (`long`) | free 21¢ · studio 42¢ | clip 4 / film 16 |
 | `/api/job` (GET) | Polls a fal job; on completion copies the result into storage | — | — |
 | `/api/media` (GET) | Same-origin address for generated media (images proxied, video/audio redirected to a signed URL). Never serves `photos/` | — | — |
-| `/api/studio/voice` | Narrates every scene with the child's name (EN or RU) | TTS × 5–6 | voice 12 |
-| `/api/studio/music` | Composes a story soundtrack once (then pinned in `stories.ts`) | music | music 3 |
-| `/api/checkout` | Creates a Stripe Checkout Session (503 `payments_off` without a key) | — | checkout 30 |
+| `/api/studio/voice` | Narrates every scene with the child's name (EN or RU) | studio 2¢ × lines | voice 12 |
+| `/api/studio/music` | Composes a story soundtrack once (then pinned in `stories.ts`) | studio 120¢ | music 3 |
+| `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
+| `/api/checkout` | Creates a Stripe Checkout Session, only while sales are open (else 503) | — | checkout 30 |
 | `/api/stripe/webhook` | Verifies the signature; on `checkout.session.completed` logs the order and emails studio + customer | — | — |
 
-**Gap 01 / R1, R4:** limits are in memory per server instance, there is no global daily spend cap, and the studio
-endpoints are reachable by anyone who calls them directly.
+### Spend control (task 01)
+
+- `src/lib/budget.ts` keeps two daily pots in US cents: `free` (`DAILY_BUDGET_USD`, default $10) and `studio`
+  (`DAILY_STUDIO_BUDGET_USD`, default $15). Keys `budget:<pot>:<UTC date>`, kept 2 days.
+- A request reserves its estimated cost (`COST_CENTS`) before the fal call. Over the ceiling it gets
+  503 `daily_limit` and the reservation is returned. If the fal submit throws, the route gives the reservation back.
+- The counters live in the shared store (`src/lib/kv.ts`: Upstash Redis REST when `KV_REST_API_URL`/`TOKEN` are set,
+  otherwise an in-memory store per instance). If Redis is down, a local counter takes over rather than failing open.
+- Studio tools need the studio cookie when `STUDIO_KEY` is set (`src/lib/studio.ts`, page `/studio`).
+
+### Sales gate (tasks 01–03)
+
+`sales()` in `src/lib/sales.ts` is open only with `STRIPE_SECRET_KEY` **and** a real `NEXT_PUBLIC_SUPPORT_EMAIL`
+(placeholder domains count as unset), and not `SALES_PAUSED=1`. Closed: every price carries "Ordering isn't open yet",
+the order button is disabled, and `/api/checkout` answers 503 without calling Stripe. What one movie contains
+(`MOVIE` in `src/lib/offers.ts`) is shown next to every price. The 3-movie pack is off unless
+`NEXT_PUBLIC_PACK_ENABLED=1`; checkout refuses it while off.
 
 ## The preview pipeline (browser-driven)
 
@@ -121,7 +140,11 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 | `B2_KEY_ID`, `B2_APPLICATION_KEY`, `B2_BUCKET`, `B2_ENDPOINT` | Private storage (optional; fal storage otherwise) |
 | `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET` | Checkout and webhook (Sandbox keys outside production) |
 | `RESEND_API_KEY`, `EMAIL_FROM`, `ORDERS_EMAIL` | Order emails |
-| `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_BRAND_NAME`, `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_COMPANY_NAME` | Public site settings |
+| `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_BRAND_NAME`, `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_COMPANY_NAME` | Public site settings (a real support email is required to open sales) |
+| `KV_REST_API_URL`, `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_*`) | Shared store for spend counters (Upstash Redis via Vercel Marketplace) |
+| `DAILY_BUDGET_USD`, `DAILY_STUDIO_BUDGET_USD` | Daily AI spend ceilings (defaults $10 and $15) |
+| `STUDIO_KEY` | Locks the studio tools behind `/studio` |
+| `SALES_PAUSED`, `NEXT_PUBLIC_PACK_ENABLED` | Sales kill switch; turn the 3-movie pack on |
 
 ## Tests
 

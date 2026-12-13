@@ -3,8 +3,9 @@
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { MAX_PHOTOS, type Photo, PhotoSlots, SLOTS, SMALL_PX } from "@/components/PhotoSlots";
+import DueBy from "@/components/DueBy";
 import Trailer, { type TrailerFrame } from "@/components/Trailer";
-import { BRAND, OFFERS, type OfferKey, formatUsd, perMovie } from "@/lib/offers";
+import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSale, perMovie, usd } from "@/lib/offers";
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 
@@ -95,7 +96,7 @@ const blank = (): Draft => ({
   sceneJobs: [],
   scenes: [],
   tries: 0,
-  offer: "pack3",
+  offer: "single",
   clip: { state: "idle" },
   shots: [],
   portraits: [],
@@ -212,7 +213,8 @@ async function keepLikeness(first: Asset, photoRefs: string[], again: () => Prom
   return (face2.score ?? 0) > (face.score ?? 0) ? { asset: retake, score: face2.score } : { asset: first, score: face.score };
 }
 
-export default function Wizard({ story }: { story: Story }) {
+/** `salesOpen` comes from the server: when ordering is closed the order card says so instead of offering checkout. */
+export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: boolean }) {
   const storageKey = `tmm:draft:${story.slug}`;
   const dRef = useRef<Draft>(blank());
   const [d, setD] = useState<Draft>(blank);
@@ -368,6 +370,8 @@ export default function Wizard({ story }: { story: Story }) {
     try {
       const x = JSON.parse(localStorage.getItem(storageKey) ?? "null");
       if ((x?.v === 2 || x?.v === 3) && Date.now() - x.savedAt < DRAFT_TTL) saved = { ...blank(), ...x };
+      // An option that is no longer sold (the pack, while it is off) falls back to the single movie.
+      if (saved && !onSale(saved.offer)) saved = { ...saved, offer: "single" };
       // v2 drafts had a 4-step form with "The occasion" as step 2.
       if (saved && x.v === 2) saved = { ...saved, v: 3, step: ([1, 2, 2, 3] as const)[Math.min(3, Math.max(0, x.step - 1))] };
     } catch {
@@ -1192,14 +1196,18 @@ export default function Wizard({ story }: { story: Story }) {
 
         <section id="order" className="card scroll-mt-24 p-6 sm:p-8">
           <h3 className="font-display text-2xl font-bold sm:text-3xl">Get {childName}&apos;s full movie</h3>
+          {!salesOpen && (
+            <p className="mt-3 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">
+              🎟️ Ordering isn&apos;t open yet. Your free preview is saved on this device, and nothing will be charged.
+            </p>
+          )}
           <ul className="mt-3 grid gap-1.5 text-muted sm:grid-cols-2">
-            <li>🎬 The whole adventure, animated</li>
-            <li>🎙️ Narration that says {childName}&apos;s name</li>
-            <li>🎵 Original music</li>
-            <li>📩 Delivered by email within 48 hours</li>
+            {MOVIE_POINTS.map((p) => (
+              <li key={p}>{p.replace("your child's", `${childName}'s`)}</li>
+            ))}
           </ul>
-          <div className="mt-5 grid gap-3 sm:grid-cols-2">
-            {(Object.keys(OFFERS) as OfferKey[]).map((k) => (
+          <div className={`mt-5 grid gap-3 ${OFFERS_ON_SALE.length > 1 ? "sm:grid-cols-2" : ""}`}>
+            {OFFERS_ON_SALE.map((k) => (
               <label
                 key={k}
                 className={`relative cursor-pointer rounded-2xl border-2 p-4 transition ${
@@ -1220,18 +1228,44 @@ export default function Wizard({ story }: { story: Story }) {
                     {d.offer === k ? "✓" : ""}
                   </span>
                 </span>
-                <span className="mt-1 block font-display text-3xl font-bold">{formatUsd(OFFERS[k].priceCents)}</span>
+                <span className="mt-1 block font-display text-3xl font-bold">
+                  {usd(OFFERS[k].priceCents)} <span className="text-base font-extrabold text-muted">once</span>
+                </span>
                 <span className="text-sm text-muted">
                   {k === "pack3" ? `${perMovie("pack3")} per movie · pick 2 more stories later` : `${story.title} starring ${childName}`}
                 </span>
               </label>
             ))}
           </div>
+          {salesOpen && (
+            <p className="mt-4 text-sm text-muted">
+              One-time payment of <strong className="text-foreground">{usd(OFFERS[d.offer].priceCents)}</strong>, no subscription. Your
+              movie is due by{" "}
+              <strong className="text-foreground">
+                <DueBy hours={MOVIE.deliveryHours} />
+              </strong>
+              . If you&apos;re unhappy, reply within {MOVIE.refundDays} days of delivery with your order number: we can fix it or
+              refund you in full to your original payment method, whichever you prefer. If we can&apos;t deliver, you get a full
+              refund. Your statutory rights are unaffected.
+            </p>
+          )}
           {payError && <p className="mt-4 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">{payError}</p>}
-          <button onClick={checkout} disabled={paying || !allSettled} className="btn btn-primary mt-5 w-full text-lg">
-            {!allSettled ? `Finishing the preview… (${settled}/${d.scenes.length})` : paying ? "Opening secure checkout…" : "Continue to checkout →"}
-          </button>
-          <p className="mt-3 text-center text-sm text-muted">🔒 Secure payment by Stripe · 💛 Love it or your money back</p>
+          {salesOpen ? (
+            <button onClick={checkout} disabled={paying || !allSettled} className="btn btn-primary mt-5 w-full text-lg">
+              {!allSettled
+                ? `Finishing the preview… (${settled}/${d.scenes.length})`
+                : paying
+                  ? "Opening secure checkout…"
+                  : `Secure checkout · ${usd(OFFERS[d.offer].priceCents)} →`}
+            </button>
+          ) : (
+            <button disabled className="btn btn-primary mt-5 w-full text-lg">
+              Ordering opens soon
+            </button>
+          )}
+          {salesOpen && (
+            <p className="mt-3 text-center text-sm text-muted">🔒 Secure payment by Stripe · 💛 Love it or your money back</p>
+          )}
         </section>
 
         <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/90 px-4 pt-3 backdrop-blur-md sm:hidden">
@@ -1240,7 +1274,7 @@ export default function Wizard({ story }: { story: Story }) {
               ▶ Trailer
             </button>
             <a href="#order" className="btn btn-primary flex-[2] px-3">
-              Get the movie · from {formatUsd(OFFERS.single.priceCents)}
+              {salesOpen ? `Get the movie · ${usd(OFFERS.single.priceCents)}` : "Full movie: opening soon"}
             </a>
           </div>
         </div>
@@ -1369,7 +1403,7 @@ export default function Wizard({ story }: { story: Story }) {
 
       {d.step === 3 && (
         <div key="s3" className="mt-6 animate-rise space-y-5">
-          <h2 className="font-display text-2xl font-bold sm:text-3xl">Last step! Where should we send updates?</h2>
+          <h2 className="font-display text-2xl font-bold sm:text-3xl">Last step! Your email</h2>
           <label className="block">
             <span className="text-sm font-bold text-muted">Your email</span>
             <input
@@ -1395,7 +1429,8 @@ export default function Wizard({ story }: { story: Story }) {
             </p>
           </div>
           <p className="text-xs text-muted">
-            The preview is free. We&apos;ll only email you about your preview and movie. By continuing you agree to our{" "}
+            The preview is free and appears right here. We use your email only for your order and your movie, never for ads.
+            By continuing you agree to our{" "}
             <Link href="/terms" className="underline">
               Terms
             </Link>{" "}

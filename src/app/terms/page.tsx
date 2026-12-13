@@ -1,12 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import LegalPage from "@/components/LegalPage";
-import { BRAND, COMPANY, OFFERS, SUPPORT_EMAIL, formatUsd } from "@/lib/offers";
+import SupportEmail from "@/components/SupportEmail";
+import { BRAND, COMPANY, MOVIE, OFFERS, PACK_ENABLED, formatUsd } from "@/lib/offers";
 
 export const metadata: Metadata = { title: "Terms of Service" };
 
 export default function Terms() {
-  const mail = <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>;
+  const mail = <SupportEmail />;
   return (
     <LegalPage title="Terms of Service" updated="November 29, 2026">
       <p>
@@ -29,21 +30,25 @@ export default function Terms() {
           extras, like an animated clip, may be limited.
         </li>
         <li>
-          <strong>Movie:</strong> a personalized animated movie based on the story you choose, delivered by email as a
-          private link and a download. We aim to deliver within 48 hours of payment; if we&apos;ll be later, we&apos;ll
-          tell you.
+          <strong>Movie:</strong> a personalized animated movie based on the story you choose: {MOVIE.length.toLowerCase()},{" "}
+          {MOVIE.scenes.toLowerCase()}, {MOVIE.voice.toLowerCase()}, with music, delivered by email as an{" "}
+          {MOVIE.format.replace("+", "and a")}. We aim to deliver within {MOVIE.deliveryHours} hours of payment; if
+          we&apos;ll be later, we&apos;ll tell you before the deadline and you can keep the order or get a full refund.
         </li>
-        <li>
-          <strong>3-movie pack:</strong> three movies for one price. Reply to your order confirmation with the other stories
-          you&apos;d like within 12 months of purchase.
-        </li>
+        {PACK_ENABLED && (
+          <li>
+            <strong>3-movie pack:</strong> three movies for one price. Reply to your order confirmation with the other
+            stories you&apos;d like within 12 months of purchase.
+          </li>
+        )}
       </ul>
 
       <h2>3. Prices and payment</h2>
       <p>
-        Current prices are shown on the site (for example, {formatUsd(OFFERS.single.priceCents)} for one movie and{" "}
-        {formatUsd(OFFERS.pack3.priceCents)} for three), in U.S. dollars. Taxes may apply. Payments are processed by
-        Stripe. We may change prices for future orders at any time.
+        Current prices are shown on the site (for example, {formatUsd(OFFERS.single.priceCents)} for one movie
+        {PACK_ENABLED && <> and {formatUsd(OFFERS.pack3.priceCents)} for three</>}), in U.S. dollars, as a one-time payment
+        with no subscription. Taxes may apply. Payments are processed by Stripe. We may change prices for future orders at
+        any time.
       </p>
 
       <h2>4. &ldquo;Love it or your money back&rdquo;</h2>

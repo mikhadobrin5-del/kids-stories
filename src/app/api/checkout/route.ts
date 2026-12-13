@@ -1,7 +1,8 @@
 import { z } from "zod";
 import { guard } from "@/lib/guard";
 import { isRef } from "@/lib/storage";
-import { BRAND, OFFERS } from "@/lib/offers";
+import { BRAND, OFFERS, onSale } from "@/lib/offers";
+import { CLOSED_NOTE, sales } from "@/lib/sales";
 import { getStory } from "@/lib/stories";
 import { siteUrl, stripe } from "@/lib/stripe";
 
@@ -26,15 +27,18 @@ const Order = z.object({
 export async function POST(request: Request) {
   const refused = guard(request, "checkout");
   if (refused) return refused;
-  if (!process.env.STRIPE_SECRET_KEY) {
+  // Closed sales never reach Stripe: no session, no payment.
+  const state = sales();
+  if (!state.open) {
     return Response.json(
-      { error: "Checkout is opening very soon. Your preview is saved on this device.", code: "payments_off" },
+      { error: `${CLOSED_NOTE} Your preview is saved on this device.`, code: state.reason === "paused" ? "paused" : "payments_off" },
       { status: 503 },
     );
   }
   const parsed = Order.safeParse(await request.json().catch(() => null));
   if (!parsed.success) return Response.json({ error: "Some order details are missing." }, { status: 400 });
   const o = parsed.data;
+  if (!onSale(o.offer)) return Response.json({ error: "That option isn't available right now." }, { status: 400 });
   const story = getStory(o.story);
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
   const offer = OFFERS[o.offer];
