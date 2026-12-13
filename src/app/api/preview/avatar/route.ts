@@ -2,6 +2,7 @@ import { IMAGE_MODEL, avatarPrompt, falClient, falRun, parseAge, parseLook } fro
 import { COST_CENTS } from "@/lib/budget";
 import { admit, guard } from "@/lib/guard";
 import { claimPreviewJobs, previewDeleted, previewGone } from "@/lib/privacy";
+import { replayable } from "@/lib/replay";
 import { readPhotoRefs, toUrl } from "@/lib/storage";
 
 // Step 1 of the preview: turn the photo(s) into the hero portrait. Returns queue job ids to poll.
@@ -13,6 +14,11 @@ export async function POST(request: Request) {
   // The preview this is for (X-Draft): a deleted one gets nothing new, and its jobs are claimed under it.
   const draft = request.headers.get("x-draft") ?? "";
   if (await previewDeleted(draft)) return previewGone();
+  // A repeat of a request whose answer was lost (same X-Request-Key) gets that answer: no new job, no new spend (Q03).
+  return replayable(request, () => submit(request, draft));
+}
+
+async function submit(request: Request, draft: string): Promise<Response> {
   const body = (await request.json().catch(() => null)) as {
     photoRefs?: unknown;
     photoRef?: unknown;

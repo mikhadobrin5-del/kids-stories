@@ -184,7 +184,8 @@ export async function getOrder(id: string): Promise<Order | null> {
  * `change` returns null to leave the order as it is. Returns the stored order, or null if it doesn't exist.
  */
 export async function updateOrder(id: string, change: (o: Order) => Order | null): Promise<{ order: Order; changed: boolean } | null> {
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < UPDATE_TRIES; i++) {
+    if (i) await backOff(i);
     const raw = await kv().get(ORDER(id));
     if (!raw) return null;
     const cur = JSON.parse(raw) as Order;
@@ -195,6 +196,12 @@ export async function updateOrder(id: string, change: (o: Order) => Order | null
   }
   throw new Error(`order ${id}: too many concurrent updates`);
 }
+
+// Many workers write one order at once when its jobs finish together (one provider webhook each, plus the desk and
+// the cron). A writer that lost the compare-and-set waits a short random time before reading again, so they stop
+// colliding; 8 tries without a pause were not enough for 30 workers on one order (audit Q08 load test).
+const UPDATE_TRIES = 20;
+const backOff = (i: number) => new Promise((r) => setTimeout(r, Math.random() * Math.min(5 * 2 ** i, 100)));
 
 /**
  * The order for this draft and offer: the existing one, or a new one. Two clicks (or two tabs) at the same time

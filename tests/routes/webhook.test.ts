@@ -2,6 +2,7 @@ import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Kv, MemoryKv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, getOrder, listOrderIds, orderForDraft, updateOrder } from "@/lib/orders";
+import { dayReport } from "@/lib/analytics";
 
 const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 0) }));
 vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
@@ -211,6 +212,44 @@ describe("Stripe webhook (task 04, Q05)", () => {
     await send(event("checkout.session.async_payment_succeeded", session()));
     await send(event("checkout.session.completed", session({ payment_status: "unpaid" })));
     expect(await status()).toBe("paid");
+  });
+
+  // Q05: every delivery order of a bank payment's events, each delivered twice, plus an old session expiring.
+  const orders = <T,>(xs: T[]): T[][] => (xs.length <= 1 ? [xs] : xs.flatMap((x, i) => orders([...xs.slice(0, i), ...xs.slice(i + 1)]).map((rest) => [x, ...rest])));
+  it("any order and any repeat of the events gives exactly one paid order, listed and counted once (Q05)", async () => {
+    for (const seq of orders(["completed", "succeeded", "expired-old"])) {
+      setKvForTests(new MemoryKv());
+      orderId = (await orderForDraft(crypto.randomUUID(), content, "v1")).id;
+      await updateOrder(orderId, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_bank" } }));
+      const evts = {
+        completed: event("checkout.session.completed", session({ id: "cs_bank", payment_status: "unpaid" })),
+        succeeded: event("checkout.session.async_payment_succeeded", session({ id: "cs_bank" })),
+        "expired-old": event("checkout.session.expired", session({ id: "cs_old", payment_status: "unpaid" })),
+      };
+      for (const k of [...seq, ...seq.toReversed()]) expect((await send(evts[k as keyof typeof evts])).status, seq.join(" → ")).toBe(200);
+      const o = (await getOrder(orderId))!;
+      expect(o.status, seq.join(" → ")).toBe("paid");
+      expect(o.outbox.map((x) => x.kind)).toEqual(["studio-new-order", "customer-paid"]);
+      expect(o.stripe.duplicates).toEqual([]);
+      expect((await listOrderIds("paid")).ids).toEqual([orderId]);
+      expect((await dayReport("1970-01-01", "test")).money.usd).toMatchObject({ paidCents: 3900, payments: 1 });
+    }
+  });
+
+  it("a bank payment that fails, in any order of its events, never goes into production (Q05)", async () => {
+    for (const seq of orders(["completed", "failed", "expired-old"])) {
+      setKvForTests(new MemoryKv());
+      orderId = (await orderForDraft(crypto.randomUUID(), content, "v1")).id;
+      const evts = {
+        completed: event("checkout.session.completed", session({ id: "cs_bank", payment_status: "unpaid" })),
+        failed: event("checkout.session.async_payment_failed", session({ id: "cs_bank", payment_status: "unpaid" })),
+        "expired-old": event("checkout.session.expired", session({ id: "cs_old", payment_status: "unpaid" })),
+      };
+      for (const k of [...seq, ...seq]) expect((await send(evts[k as keyof typeof evts])).status).toBe(200);
+      expect(await status(), seq.join(" → ")).toBe("payment_failed");
+      expect((await listOrderIds("paid")).ids).toEqual([]);
+      expect((await dayReport("1970-01-01", "test")).money.usd.payments).toBe(0);
+    }
   });
 
   it("ignores a session whose amount or currency doesn't match the order", async () => {

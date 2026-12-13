@@ -1,14 +1,15 @@
 import { VOICE_MODEL, falClient, falRun, firstAudioUrl } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
 import { admit, guard } from "@/lib/guard";
+import { cleanName } from "@/lib/names";
 import { dropPreviewJob, noteServerJob, previewDeleted, previewGone } from "@/lib/privacy";
+import { replayable } from "@/lib/replay";
 import { storeResult } from "@/lib/storage";
-import { type Lang, getStory, personalize } from "@/lib/stories";
+import { type Lang, type Story, getStory, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 
 export const maxDuration = 120;
 
-const NAME = /^[\p{L}][\p{L}\p{M} .'-]{0,39}$/u;
 const DELETED = "deleted";
 
 // Studio: narrate every scene of a story with the child's name, in English or Russian.
@@ -22,14 +23,18 @@ export async function POST(request: Request) {
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
   const lang: Lang = body?.lang === "ru" ? "ru" : "en";
-  const name = typeof body?.name === "string" ? body.name.trim() : "";
-  if (!NAME.test(name)) return Response.json({ error: "Please enter the name the narrator should say." }, { status: 400 });
+  const name = cleanName(body?.name);
+  if (!name) return Response.json({ error: "Please enter the name the narrator should say." }, { status: 400 });
   const voice = VOICES.find((v) => v === body?.voice) ?? VOICES[0];
 
   // The recordings say the child's name, so they belong to the preview (X-Draft) and go when it is deleted.
   const draft = request.headers.get("x-draft") ?? "";
   if (await previewDeleted(draft)) return previewGone();
+  // A repeat of a request whose answer was lost (same X-Request-Key) gets that answer: no new job, no new spend (Q03).
+  return replayable(request, () => record(request, draft, story, lang, name, voice));
+}
 
+async function record(request: Request, draft: string, story: Story, lang: Lang, name: string, voice: string): Promise<Response> {
   const lines = story.scenes.map((sc) => personalize(lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption, name));
   const ticket = await admit(request, "voice", "studio", COST_CENTS.voiceLine * lines.length);
   if (ticket.refused) return ticket.refused;

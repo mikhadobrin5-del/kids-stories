@@ -159,6 +159,21 @@ describe("checkout when open (tasks 03, 04)", () => {
     expect(opts.idempotencyKey).toBe(`checkout:${body.orderId}:1`);
   });
 
+  it("stores a phone-typed name in its clean form, never sends it to Stripe or a URL, and refuses a non-name (Q02)", async () => {
+    const { POST, orders } = await route(OPEN);
+    const r = await POST(post({ ...order, childName: "  Анна-Мария  O’Brien " }));
+    expect(r.status).toBe(200);
+    const { orderId, url } = await r.json();
+    expect((await orders.getOrder(orderId))!.childName).toBe("Анна-Мария O'Brien");
+    const sent = JSON.stringify(create.mock.calls[0]);
+    for (const part of ["Анна", "Мария", "Brien", encodeURIComponent("Анна")]) {
+      expect(sent).not.toContain(part);
+      expect(String(url)).not.toContain(part);
+    }
+    const bad = await POST(post({ ...order, draftId: "fedcba9876543210fedc", childName: "Max😀" }));
+    expect(bad.status).toBe(400);
+  });
+
   it("a preview the family deleted can't be paid for: its open session is closed and checkout refuses it (Codex review, stage 4)", async () => {
     const { POST, orders } = await route(OPEN);
     const first = await (await POST(post(order))).json(); // checkout open in another tab

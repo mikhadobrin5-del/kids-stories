@@ -22,6 +22,7 @@ export function startOverPatch() {
     portraits: [] as never[],
     portraitJobs: [] as string[],
     narration: null,
+    pending: {} as Record<string, { key: string; sig: string }>,
     error: "",
   };
 }

@@ -5,7 +5,7 @@ vi.mock("resend", () => ({ Resend: class { emails = { send }; } }));
 const { toUrl } = vi.hoisted(() => ({ toUrl: vi.fn() }));
 vi.mock("@/lib/storage", async (original) => ({ ...(await original<typeof import("@/lib/storage")>()), toUrl }));
 
-import { MAX_ATTEMPTS, flushOutbox, paidEmail, studioEmail } from "@/lib/fulfil";
+import { MAX_ATTEMPTS, delayEmail, flushOutbox, movieEmail, paidEmail, refundEmail, studioEmail } from "@/lib/fulfil";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { type Order, getOrder, outboxItem } from "@/lib/orders";
 
@@ -70,6 +70,30 @@ describe("order emails (tasks 04, 07)", () => {
     expect(m.text).toContain("within 14 days of delivery");
     expect(m.text).not.toMatch(/promo|discount|% off/i);
   });
+  it("no email subject carries the child's name (Q02)", async () => {
+    const named: Order = {
+      ...order,
+      childName: "Анна-Мария O'Brien",
+      delivery: { token: "tok", createdAt: order.createdAt, revokedAt: null },
+      refunds: [{ id: "re_1", amountCents: 3900, currency: "usd", status: "succeeded", at: order.createdAt }],
+      outbox: [...order.outbox, outboxItem("customer-delivered", "customer-delivered:v1"), outboxItem("customer-refunded", "customer-refunded:re_1")],
+    };
+    const mails = [
+      paidEmail(named, "https://site.test"),
+      await studioEmail(named),
+      movieEmail(named, named.outbox.at(-2)!),
+      movieEmail(named, outboxItem("customer-link", "customer-link:1")),
+      delayEmail(named),
+      refundEmail(named, named.outbox.at(-1)!),
+    ];
+    for (const m of mails) {
+      expect(m).not.toBeNull();
+      expect(m!.subject).not.toContain("Анна");
+      expect(m!.subject).not.toContain("Brien");
+    }
+    expect(mails[2]!.text).toContain("Анна-Мария O'Brien's movie"); // the body may greet the family by it
+  });
+
   it("the studio's work order lists every photo and every scene (finding R3)", async () => {
     const m = await studioEmail(order);
     for (let i = 1; i <= 4; i++) expect(m.text).toContain(`Photo ${i}: https://v3.fal.media/files/p${i}.jpg`);

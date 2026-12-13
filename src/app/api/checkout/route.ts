@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { NAME_HINT, cleanName } from "@/lib/names";
 import { trackStage } from "@/lib/analytics";
 import { CONSENT_VERSION } from "@/lib/consent";
 import { guard } from "@/lib/guard";
@@ -17,7 +18,8 @@ const Order = z.object({
   draftId: z.string().regex(DRAFT_ID),
   story: z.string(),
   offer: z.enum(["single", "pack3"]),
-  childName: z.string().trim().min(1).max(40),
+  // Q02: any alphabet, phone punctuation normalized; the same rule as the form and the narrator.
+  childName: z.string().max(200).transform((v, ctx) => cleanName(v) ?? (ctx.addIssue({ code: "custom", message: NAME_HINT }), z.NEVER)),
   relationship: z.string().max(40),
   age: z.number().min(0.5).max(14).nullable().default(null),
   email: z.email().max(200),

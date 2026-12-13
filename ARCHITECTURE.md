@@ -101,6 +101,17 @@ photos ──upload──▶ refs ──avatar──▶ hero portrait ──scen
 
 The draft key is `tmm:draft:<story slug>` (version 3), kept 7 days. Up to 3 full generations per draft.
 
+- **Lost answers (Q03, `src/lib/replay.ts`)**: every paid preview request (portrait, scenes, repaint, clip, shot,
+  portraits, narration) carries `X-Request-Key`. The key is saved in the draft before the request goes out and
+  dropped when its answer arrives, so a retry after a dropped network or a reload sends the same key. The server keeps
+  each successful answer for 24 h under `replay:<draft>:<key>` and gives it back (`x-replayed: 1`) instead of
+  submitting a new job: no new fal job, no new budget charge. A repeat that arrives while the first is still running
+  gets 409 `in_progress`. Errors are not kept (nothing was spent), so their repeat runs again.
+- **Names (Q02, `src/lib/names.ts`)**: `cleanName` normalizes what phones type (NFC, curly apostrophes, dashes,
+  spaces) and accepts letters of any alphabet with spaces, hyphens, apostrophes and periods, up to 40 characters.
+  The form, the studio narrator and checkout use the same rule. The name is never in a URL, an email subject, Stripe
+  data or analytics.
+
 **Gap 05:** the "studio cut" of the whole movie is assembled in the team's browser. There is no server-side job queue,
 no retry policy, no per-run cost record and no server-rendered MP4.
 
@@ -308,6 +319,12 @@ order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/
   `retry` (two retries after 1 and 5 minutes) and then `manual` (a person decides). A step is claimed with
   compare-and-set before it is submitted, so parallel workers never submit it twice; a claim whose submission was never
   recorded is retried after 2 minutes. A result from an older version is ignored.
+- **Many workers at once (Q08)**: when a film's jobs finish together, fal's webhooks, the desk and the cron all run
+  `advance()` on one order. A writer that loses the order's compare-and-set waits a short random time and reads again
+  (up to 20 tries). Right after fal takes a job its request id is also written aside
+  (`prod-req:<order>:<kind>:<shot>:v<version>:a<attempt>`, plain write, 30 days): if putting it on the order still
+  loses, the next pass adopts the job from there instead of paying for it again. Load test on stubs:
+  `tests/unit/load.test.ts` (1, 5 and 20 orders; a storm of 40 workers per order).
 - **Costs**: every submission is a run with its estimated cost (still $0.04, clip $0.42, line $0.02, master $0.05); refused
   submissions are not charged. Past `PRODUCTION_CAP_USD` (default $8 per order) nothing is submitted without a person.
   fal calls carry tags `kind`, `order` (opaque id) and `env`, so fal's usage page shows the real bill per order.

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MemoryKv, setKvForTests } from "@/lib/kv";
+import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, getOrder, orderForDraft, transition, updateOrder } from "@/lib/orders";
 import {
   CLAIM_TIMEOUT_MS,
@@ -238,6 +238,24 @@ describe("production queue (task 05)", () => {
     const f = fake();
     await advance(orderId, f.provider, t0 + CLAIM_TIMEOUT_MS + 1);
     expect((await prod()).shots[0].clip).toMatchObject({ status: "retry", error: "submission was not recorded" });
+  });
+
+  it("a job the provider took is adopted from the note aside when recording it on the order was lost (audit Q08)", async () => {
+    const f = fake();
+    await startProduction(orderId);
+    // A worker submitted clip 0, wrote its id aside, and lost the race to record it on the order.
+    const t0 = Date.now();
+    await updateOrder(orderId, (o) => {
+      Object.assign(o.production!.shots[0].clip, { status: "running", requestId: "", attempts: 1, at: t0 });
+      return o;
+    });
+    await kv().set(`prod-req:${orderId}:clip:${story.scenes[0].key}:v1:a1`, "req-taken", { ttlSeconds: 60 });
+    await advance(orderId, f.provider, t0 + CLAIM_TIMEOUT_MS + 1);
+    const p = await prod();
+    expect(p.shots[0].clip).toMatchObject({ status: "running", requestId: "req-taken", attempts: 1 });
+    expect(p.runs.filter((r) => r.requestId === "req-taken")).toHaveLength(1);
+    // Not paid for again: every other job is submitted once, this one never.
+    expect(f.provider.submit).toHaveBeenCalledTimes(2 * N - 1);
   });
 
   it("paints a scene the preview missed before animating it, in its own place (Codex review, stage 3)", async () => {

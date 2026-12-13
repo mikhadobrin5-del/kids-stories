@@ -9,6 +9,7 @@ import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSa
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
+import { NAME_HINT, cleanName } from "@/lib/names";
 import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
@@ -79,6 +80,8 @@ type Draft = {
   music: string;
   /** Every job this preview has polled (repaints too): "Delete my photos" deletes their results by job id. */
   jobs: string[];
+  /** Paid requests whose answer hasn't arrived yet, by action: a retry sends the same key (Q03, see `keyed`). */
+  pending?: Record<string, { key: string; sig: string }>;
   error: string;
   savedAt: number;
 };
@@ -194,9 +197,10 @@ function sameAs(preview: { current: number }): () => boolean {
 /** The draft this page works on: sent as X-Draft so the server can count a preview's spend anonymously (task 08). */
 let draftForRequests = "";
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
+async function postJson<T>(url: string, body: unknown, requestKey = ""): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  if (requestKey) headers["X-Request-Key"] = requestKey;
   const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "Something went wrong. Please try again.");
@@ -227,11 +231,13 @@ async function faceCheck(photoRefs: string[], imageRef: string): Promise<Face> {
   return postJson<Face>("/api/preview/check", { photoRefs, imageRef }).catch(() => ({ score: null, pass: true }));
 }
 
+type Send = <T>(url: string, body: unknown) => Promise<T>;
+
 type SceneOrder = { avatarRef: string; photoRefs: string[]; story: string; look: Look; age: number | null; only: string[] };
 
 /** Paint one scene once more (same prompt, new seed) and wait for it. */
-async function paintScene(owner: string, order: SceneOrder, alive: () => boolean): Promise<Asset> {
-  const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", order);
+async function paintScene(owner: string, order: SceneOrder, alive: () => boolean, send: Send = postJson): Promise<Asset> {
+  const r = await send<{ jobs: { requestId: string }[] }>("/api/preview/scenes", order);
   return waitFor(owner, r.jobs[0].requestId, "image", 4 * 60_000, alive);
 }
 
@@ -290,6 +296,27 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     [storageKey],
   );
 
+  // Q03: a paid request keeps its key in the draft (saved at once) until its answer arrives. A retry after a lost
+  // answer, or after a reload, sends the same key, and the server answers as it did the first time: no new job and
+  // no new spend. A different request (other inputs) gets a new key.
+  const keyed = useCallback(
+    (action: string): Send =>
+      async <T,>(url: string, body: unknown): Promise<T> => {
+        const sig = JSON.stringify(body);
+        const held = dRef.current.pending?.[action];
+        const key = held && held.sig === sig ? held.key : crypto.randomUUID();
+        if (held?.key !== key) update((c) => ({ pending: { ...(c.pending ?? {}), [action]: { key, sig } } }));
+        const r = await postJson<T>(url, body, key);
+        update((c) => {
+          const rest = { ...(c.pending ?? {}) };
+          delete rest[action];
+          return { pending: rest };
+        });
+        return r;
+      },
+    [update],
+  );
+
   const setPhotoList = (list: Photo[]) => {
     photosRef.current = list;
     setPhotos(list);
@@ -319,7 +346,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         let job = dRef.current.avatarJob;
         if (!job) {
           const c = dRef.current;
-          job = (await postJson<{ requestId: string }>("/api/preview/avatar", { photoRefs: c.photoRefs, look: c.look, age: c.age }))
+          job = (await keyed("avatar")<{ requestId: string }>("/api/preview/avatar", { photoRefs: c.photoRefs, look: c.look, age: c.age }))
             .requestId;
           if (!alive()) return;
           update({ avatarJob: job });
@@ -339,7 +366,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       if (!jobs.length) {
         const c = dRef.current;
         update({ phase: "working", stage: "scenes", stageAt: nowMs() });
-        const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
+        const r = await keyed("scenes")<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
           avatarRef: c.avatar!.ref,
           photoRefs: c.photoRefs,
           story: story.slug,
@@ -358,7 +385,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           if (!alive()) return;
           const c = dRef.current;
           const order = { avatarRef: c.avatar!.ref, photoRefs: c.photoRefs, story: story.slug, look: c.look, age: c.age, only: [story.scenes[i].key] };
-          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(c.id, order, alive)) : null;
+          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(c.id, order, alive, keyed(`repaint-auto:${i}`))) : null;
           if (!alive()) return;
           update((cur) => ({
             scenes: cur.scenes.map((v, j) => (j === i ? (kept?.asset ?? false) : v)),
@@ -370,7 +397,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       if (!alive() || (e instanceof Error && e.message === "cancelled")) return;
       update({ phase: "error", error: e instanceof Error ? e.message : "Something went wrong." });
     }
-  }, [story.slug, story.scenes, update]);
+  }, [story.slug, story.scenes, update, keyed]);
 
   const resumeClip = useCallback(
     async (job: string, mine: () => boolean = sameAs(preview)) => {
@@ -474,6 +501,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     setFormError("");
     const s = d.step;
     if (s === 1 && !d.name.trim()) return setFormError("Please add the child's first name.");
+    if (s === 1 && !cleanName(d.name)) return setFormError(NAME_HINT);
     if (s === 1 && d.age === null) return setFormError(`Please choose how old ${childName} is.`);
     if (s === 1 && !d.relationship) return setFormError(`Please choose who you are to ${childName}.`);
     if (s === 2 && !photos.length && !d.photoRefs.length) return setFormError(`Please add at least one photo of ${childName}.`);
@@ -597,7 +625,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     const mine = sameAs(preview);
     update({ clip: { state: "working" } });
     try {
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
+      const { requestId } = await keyed("clip")<{ requestId: string }>("/api/preview/clip", {
         imageRef: (dRef.current.scenes[i] as Asset).ref,
         story: story.slug,
         scene: story.scenes[i].key,
@@ -617,7 +645,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     if (!s) return;
     const mine = sameAs(preview);
     try {
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
+      const { requestId } = await keyed(`shot:${i}`)<{ requestId: string }>("/api/preview/clip", {
         imageRef: s.ref,
         story: story.slug,
         scene: story.scenes[i].key,
@@ -647,7 +675,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     const mine = sameAs(preview);
     update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? null : v)), shots: setShot(cur.shots, i, { state: "idle" }) }));
     try {
-      const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
+      const r = await keyed(`repaint:${i}`)<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
         avatarRef: c.avatar.ref,
         photoRefs: c.photoRefs,
         story: story.slug,
@@ -710,7 +738,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     setStudioBusy("portrait");
     setStudioError("");
     try {
-      const r = await postJson<{ requestIds: string[] }>("/api/preview/avatar", {
+      const r = await keyed("portraits")<{ requestIds: string[] }>("/api/preview/avatar", {
         photoRefs: c.photoRefs,
         look: c.look,
         age: c.age,
@@ -743,7 +771,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     setStudioBusy("voice");
     setStudioError("");
     try {
-      const r = await postJson<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
+      const r = await keyed("voice")<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
       // Deleted or started over meanwhile: these recordings are not the new preview's.
       if (mine()) update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
     } catch (e) {
@@ -777,7 +805,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         draftId: c.id,
         story: story.slug,
         offer: c.offer,
-        childName: c.name.trim(),
+        childName: cleanName(c.name) ?? c.name.trim(),
         relationship: c.relationship,
         age: c.age,
         email: c.email.trim(),
