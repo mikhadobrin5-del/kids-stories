@@ -27,7 +27,7 @@ export default function OgImage() {
         </div>
         <div style={{ display: "flex", marginTop: 36, fontSize: 32, fontWeight: 700 }}>
           <div style={{ display: "flex", background: "white", color: "#ff2e7e", padding: "14px 30px", borderRadius: 999 }}>
-            One photo · Free preview in 2 minutes
+            A few photos · Free preview in 2 minutes
           </div>
         </div>
       </div>

@@ -8,7 +8,7 @@ const nunito = Nunito({ variable: "--font-nunito", subsets: ["latin", "cyrillic"
 const fredoka = Fredoka({ variable: "--font-fredoka", subsets: ["latin"] });
 
 const description =
-  "Upload one photo and see your child star in their own animated adventure. Free preview in about two minutes, before you pay.";
+  "Upload a few photos and see your child star in their own animated adventure. Free preview in about two minutes, before you pay.";
 
 export const metadata: Metadata = {
   metadataBase: process.env.NEXT_PUBLIC_SITE_URL ? new URL(process.env.NEXT_PUBLIC_SITE_URL) : undefined,

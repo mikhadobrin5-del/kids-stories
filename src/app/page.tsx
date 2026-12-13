@@ -16,7 +16,7 @@ const FAQ = [
   ],
   [
     "What kind of photo works best?",
-    "One recent, front-facing photo in good light, with nothing covering the face (no sunglasses or hats) and only your child in the picture.",
+    "Three or four recent photos in good light: a close-up of the face, a smile, the head turned a little, and one head to toe. Nothing covering the face (no sunglasses or hats), and only your child in the picture. One photo works too.",
   ],
   [
     "What do I get when I order?",
@@ -48,13 +48,13 @@ export default function Home() {
         <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-4 pt-10 pb-14 sm:pt-16 lg:grid-cols-[1.1fr_1fr] lg:pb-24">
           <div className="text-center lg:text-left">
             <p className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-xs font-extrabold tracking-wider text-accent uppercase shadow-sm">
-              <span className="animate-twinkle">✨</span> One photo · Free preview
+              <span className="animate-twinkle">✨</span> A few photos · Free preview
             </p>
             <h1 className="mt-4 font-display text-[2.6rem] leading-[1.05] font-bold tracking-tight sm:text-6xl">
               Your child, the <span className="text-gradient">hero</span> of their own animated movie
             </h1>
             <p className="mx-auto mt-5 max-w-xl text-lg text-muted lg:mx-0">
-              Pick an adventure, add one photo, and watch your child step into the story before you pay. The gift
+              Pick an adventure, add a few photos, and watch your child step into the story before you pay. The gift
               they&apos;ll shout <strong className="text-foreground">&ldquo;That&apos;s me!&rdquo;</strong> at.
             </p>
             <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row sm:justify-center lg:justify-start">
@@ -161,7 +161,7 @@ export default function Home() {
 
       {/* HOW IT WORKS */}
       <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-14">
-        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">From one photo to their own movie</h2>
+        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">From a few photos to their own movie</h2>
         <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {STEPS.map((s, i) => (
             <li key={s.title} className="card relative p-6">
@@ -255,7 +255,7 @@ export default function Home() {
           <span aria-hidden className="absolute top-6 left-8 animate-twinkle text-2xl">⭐</span>
           <span aria-hidden className="absolute right-10 bottom-8 animate-twinkle text-2xl [animation-delay:1s]">✨</span>
           <h2 className="font-display text-3xl font-bold sm:text-5xl">Ready to see them in the story?</h2>
-          <p className="mx-auto mt-3 max-w-md text-white/80">It takes one photo and about two minutes. The preview is free.</p>
+          <p className="mx-auto mt-3 max-w-md text-white/80">It takes a few photos and about two minutes. The preview is free.</p>
           <Link href="#stories" className="btn mt-7 bg-white px-8 text-lg text-foreground shadow-xl">
             Create a free preview →
           </Link>
