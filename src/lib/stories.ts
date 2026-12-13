@@ -178,6 +178,8 @@ export const STORIES: Story[] = [
         "Gentle, magical underwater orchestral underscore for a children's movie: flowing harp arpeggios, soft marimba and celesta, warm strings and airy pads. " +
         "Starts calm and curious, turns a little mysterious in the middle, then becomes bright, bubbly and joyful for an underwater celebration at the end. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
+      // Composed 2026-12-13 (ElevenLabs Music v2.5, 90 s).
+      url: "https://v3b.fal.media/files/b/0ab63b0a/zxt57EpOzWVN6Tbv_UjtG_music_generated.mp3",
     },
     scenes: [
       {
