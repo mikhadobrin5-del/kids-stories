@@ -16,6 +16,12 @@ export function startOverPatch() {
     faces: [] as never[],
     clip: { state: "idle" as const },
     shots: [] as never[],
+    // Everything else that points to the old preview's jobs and files, so deleting the new preview never
+    // touches the old one (still open in another tab, maybe) (Codex review, stage 4).
+    jobs: [] as string[],
+    portraits: [] as never[],
+    portraitJobs: [] as string[],
+    narration: null,
     error: "",
   };
 }
@@ -50,6 +56,23 @@ export function forgetPolledJobs(draftId: string): void {
   polled.delete(draftId);
 }
 
+/** The parts of a preview draft that name its jobs. */
+export type PreviewJobs = {
+  id: string;
+  jobs?: string[];
+  avatarJob: string;
+  sceneJobs: string[];
+  portraitJobs?: string[];
+  clip?: { job?: string; state?: string } | null;
+  shots?: { job?: string; state?: string }[];
+};
+
+/** Every job of a preview draft, finished or still running (its result may land in our bucket after a delete). */
+export function draftJobs(d: PreviewJobs): string[] {
+  const all = [...(d.jobs ?? []), ...polledJobs(d.id), d.avatarJob, ...d.sceneJobs, ...(d.portraitJobs ?? []), d.clip?.job, ...(d.shots ?? []).map((s) => s.job)];
+  return [...new Set(all.filter((j): j is string => Boolean(j)))];
+}
+
 type Stored = { ref: string } | null | undefined | false; // false: a picture that failed
 
 /** The parts of a preview draft that point to stored files. */
@@ -58,8 +81,8 @@ export type PreviewFiles = {
   avatar: Stored;
   scenes: Stored[];
   portraits?: Stored[];
-  clip?: { url?: string } | null;
-  shots?: { url?: string }[];
+  clip?: { url?: string; state?: string } | null;
+  shots?: { url?: string; state?: string }[];
   narration?: { urls: string[] } | null;
 };
 

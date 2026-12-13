@@ -9,7 +9,7 @@ import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSa
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
-import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
+import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -182,10 +182,13 @@ async function uploadPhoto(file: File): Promise<string> {
   return data.ref as string;
 }
 
-/** Every job of this draft, finished or still running (its result may land in our bucket after a delete). */
-function draftJobs(d: Draft): string[] {
-  const all = [...(d.jobs ?? []), ...polledJobs(d.id), d.avatarJob, ...d.sceneJobs, ...(d.portraitJobs ?? []), d.clip?.job, ...(d.shots ?? []).map((s) => s.job)];
-  return [...new Set(all.filter((j): j is string => Boolean(j)))];
+/**
+ * A check that the page still shows the same preview as when it was taken. "Start over" and "Delete my photos" make
+ * a new preview: a late answer or poll for the old one must not land in it (Codex review, stage 4).
+ */
+function sameAs(preview: { current: number }): () => boolean {
+  const at = preview.current;
+  return () => preview.current === at;
 }
 
 /** The draft this page works on: sent as X-Draft so the server can count a preview's spend anonymously (task 08). */
@@ -265,6 +268,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   const [newPhotos, setNewPhotos] = useState(false);
   const [now, setNow] = useState(0);
   const run = useRef(0);
+  const preview = useRef(0); // which preview this page shows: a new one after "Start over" or a delete (see sameAs)
 
   const update = useCallback(
     (patch: Partial<Draft> | ((cur: Draft) => Partial<Draft>)) => {
@@ -369,22 +373,22 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   }, [story.slug, story.scenes, update]);
 
   const resumeClip = useCallback(
-    async (job: string) => {
+    async (job: string, mine: () => boolean = sameAs(preview)) => {
       try {
-        const v = await waitFor(dRef.current.id, job, "video", 8 * 60_000, () => run.current >= 0);
-        update({ clip: { state: "done", url: v.url, job } });
+        const v = await waitFor(dRef.current.id, job, "video", 8 * 60_000, () => run.current >= 0 && mine());
+        if (mine()) update({ clip: { state: "done", url: v.url, job } });
       } catch {
-        if (run.current >= 0) update({ clip: { state: "failed" } });
+        if (run.current >= 0 && mine()) update({ clip: { state: "failed" } });
       }
     },
     [update],
   );
 
   const resumeShot = useCallback(
-    async (i: number, job: string) => {
-      const mine = (c: Draft) => c.shots[i]?.job === job; // ignore it if the preview was redone meanwhile
+    async (i: number, job: string, same: () => boolean = sameAs(preview)) => {
+      const mine = (c: Draft) => same() && c.shots[i]?.job === job; // ignore it if the preview was redone meanwhile
       try {
-        const v = await waitFor(dRef.current.id, job, "video", 12 * 60_000, () => run.current >= 0);
+        const v = await waitFor(dRef.current.id, job, "video", 12 * 60_000, () => run.current >= 0 && same());
         update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "done", url: v.url, job }) } : {}));
       } catch {
         if (run.current >= 0) update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "failed" }) } : {}));
@@ -394,9 +398,9 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   );
 
   const resumePortrait = useCallback(
-    async (i: number, job: string) => {
-      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
-      update((c) => (c.portraitJobs[i] === job ? { portraits: c.portraits.map((v, j) => (j === i ? asset : v)) } : {}));
+    async (i: number, job: string, mine: () => boolean = sameAs(preview)) => {
+      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0 && mine()).catch(() => false as const);
+      if (mine()) update((c) => (c.portraitJobs[i] === job ? { portraits: c.portraits.map((v, j) => (j === i ? asset : v)) } : {}));
     },
     [update],
   );
@@ -574,14 +578,14 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       return;
     }
     forgetPolledJobs(dRef.current.id);
-    startOver();
-    update({ jobs: [], narration: null }); // its recordings are deleted with it
+    startOver(); // a new draft, with none of the old one's jobs or files
     // A paid order keeps its own copy to make the movie; the preview's are gone.
     if (kept) setNotice("Your preview is deleted. Your order keeps its own copy of the photos to make your movie. To delete that too, contact us.");
   }
 
   function startOver() {
     run.current++;
+    preview.current++;
     update(startOverPatch()); // a new preview is a new draft: never the (maybe paid) order of the old one
     setPhotoList([]);
     scrollTop();
@@ -590,6 +594,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   async function makeClip() {
     const i = dRef.current.scenes.findIndex(Boolean);
     if (i < 0) return;
+    const mine = sameAs(preview);
     update({ clip: { state: "working" } });
     try {
       const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
@@ -599,16 +604,18 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         look: dRef.current.look,
         age: dRef.current.age,
       });
+      if (!mine()) return; // deleted or started over meanwhile: not the new preview's
       update({ clip: { state: "working", job: requestId } });
-      await resumeClip(requestId);
+      await resumeClip(requestId, mine);
     } catch (e) {
-      update({ clip: { state: "failed", error: e instanceof Error ? e.message : undefined } });
+      if (mine()) update({ clip: { state: "failed", error: e instanceof Error ? e.message : undefined } });
     }
   }
 
   async function shootScene(i: number) {
     const s = dRef.current.scenes[i];
     if (!s) return;
+    const mine = sameAs(preview);
     try {
       const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
         imageRef: s.ref,
@@ -618,11 +625,12 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         age: dRef.current.age,
         long: true,
       });
+      if (!mine()) return;
       update((cur) => ({ shots: setShot(cur.shots, i, { state: "working", job: requestId }) }));
-      await resumeShot(i, requestId);
+      await resumeShot(i, requestId, mine);
     } catch (e) {
       const error = e instanceof Error ? e.message : undefined;
-      update((cur) => ({ shots: setShot(cur.shots, i, { state: "failed", error }) }));
+      if (mine()) update((cur) => ({ shots: setShot(cur.shots, i, { state: "failed", error }) }));
     }
   }
 
@@ -636,6 +644,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   async function repaintScene(i: number, onError: (m: string) => void = setStudioError) {
     const c = dRef.current;
     if (!c.avatar) return;
+    const mine = sameAs(preview);
     update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? null : v)), shots: setShot(cur.shots, i, { state: "idle" }) }));
     try {
       const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
@@ -647,9 +656,11 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         only: [story.scenes[i].key],
       });
       const job = r.jobs[0].requestId;
+      if (!mine()) return;
       update((cur) => ({ sceneJobs: story.scenes.map((_, j) => (j === i ? job : (cur.sceneJobs[j] ?? ""))) }));
-      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
+      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0 && mine()).catch(() => false as const);
       const face = asset ? await faceCheck(c.photoRefs, asset.ref) : null;
+      if (!mine()) return;
       update((cur) =>
         cur.sceneJobs[i] === job
           ? {
@@ -659,6 +670,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           : {},
       );
     } catch (e) {
+      if (!mine()) return;
       onError(e instanceof Error ? e.message : "The studio is busy.");
       update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? false : v)) }));
     }
@@ -694,6 +706,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   // Studio: 4 portrait variants at once ($0.16) to pick the one most like the child.
   async function makePortraits() {
     const c = dRef.current;
+    const mine = sameAs(preview);
     setStudioBusy("portrait");
     setStudioError("");
     try {
@@ -703,10 +716,12 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         age: c.age,
         count: 4,
       });
-      update({ portraitJobs: r.requestIds, portraits: r.requestIds.map(() => null) });
-      await Promise.all(r.requestIds.map((job, i) => resumePortrait(i, job)));
+      if (mine()) {
+        update({ portraitJobs: r.requestIds, portraits: r.requestIds.map(() => null) });
+        await Promise.all(r.requestIds.map((job, i) => resumePortrait(i, job, mine)));
+      }
     } catch (e) {
-      setStudioError(e instanceof Error ? e.message : "The studio is busy.");
+      if (mine()) setStudioError(e instanceof Error ? e.message : "The studio is busy.");
     }
     setStudioBusy("");
   }
@@ -724,15 +739,15 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
 
   async function narrate() {
     const name = narr.name.trim() || dRef.current.name.trim();
-    const owner = dRef.current.id; // the preview the recordings belong to (the server deletes them with it)
+    const mine = sameAs(preview); // the preview the recordings belong to (the server deletes them with it)
     setStudioBusy("voice");
     setStudioError("");
     try {
       const r = await postJson<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
       // Deleted or started over meanwhile: these recordings are not the new preview's.
-      if (dRef.current.id === owner) update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
+      if (mine()) update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
     } catch (e) {
-      if (dRef.current.id === owner) setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
+      if (mine()) setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
     }
     setStudioBusy("");
   }

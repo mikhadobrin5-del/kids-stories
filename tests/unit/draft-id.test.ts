@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MemoryKv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, orderForDraft, transition } from "@/lib/orders";
-import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
+import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
 
 // The preview page ties a preview to its order by the draft id (one order per draft). Codex review, stage 3 round 8:
 // a family that paid in one tab and then started over with new photos in another must get a new order.
@@ -66,6 +66,30 @@ describe("preview jobs per draft (Codex review, stage 4)", () => {
     expect(polledJobs(a)).toEqual(["job-a1", "job-a2"]); // A keeps its own
     notePolledJob("", "job-x"); // a job before the draft had an id is nobody's
     expect(polledJobs("")).toEqual([]);
+  });
+});
+
+describe("starting over leaves the old preview alone (Codex review, stage 4 round 21)", () => {
+  it("the new draft names none of the old one's jobs or files, so deleting it never touches the old preview", () => {
+    const media = (ref: string) => `/api/media?ref=${encodeURIComponent(ref)}`;
+    const old = {
+      id: crypto.randomUUID(),
+      jobs: ["job-old-1"],
+      avatarJob: "job-avatar",
+      sceneJobs: ["job-scene"],
+      portraitJobs: ["job-portrait"],
+      clip: { job: "job-clip", url: media("b2:previews/c.mp4") },
+      shots: [{ job: "job-shot", url: media("b2:previews/shot1.mp4") }],
+      photoRefs: ["b2:photos/p1.jpg"],
+      avatar: { ref: "b2:previews/a.jpg" },
+      scenes: [{ ref: "b2:previews/s1.jpg" }],
+      portraits: [{ ref: "b2:previews/v1.jpg" }],
+      narration: { urls: [media("b2:previews/line1.mp3")] },
+    };
+    expect(draftJobs(old).length).toBe(6);
+    const next = { ...old, ...startOverPatch() }; // how the page applies it
+    expect(draftJobs(next)).toEqual([]);
+    expect(previewRefs(next)).toEqual([]);
   });
 });
 

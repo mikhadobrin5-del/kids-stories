@@ -283,11 +283,11 @@ export async function previewJobErased(jobId: string): Promise<boolean> {
 const DRAFT_FENCE = (draftId: string) => `erased-draft:${draftId.toLowerCase()}`;
 const DRAFT_FENCE_TTL = 91 * 24 * 3600; // longer than a draft's link to its order (90 days)
 
-// Jobs a server route ran for a preview and stored itself (the studio narration): the browser learns their ids only
-// from the answer, too late for a deletion running meanwhile. Numbered entries (a counter, then one key each), so
+// Jobs a server route started for a preview (every picture, clip and the studio narration): the browser learns
+// their ids only from the answer, too late for a deletion running meanwhile. Numbered entries (a counter, then one key each), so
 // each has its own time-to-live.
 const SERVER_JOBS = (draftId: string) => `draft-jobs:${draftId.toLowerCase()}`;
-const SERVER_JOBS_MAX = 100;
+const SERVER_JOBS_MAX = 300;
 
 /**
  * Notes a job a server route runs for a preview, before it stores the job's result. With `previewDeleted` checked
@@ -302,8 +302,30 @@ export async function noteServerJob(draftId: string, jobId: string): Promise<voi
 
 async function serverJobs(draftId: string): Promise<string[]> {
   const n = Math.min(Number(await kv().get(`${SERVER_JOBS(draftId)}:n`)) || 0, SERVER_JOBS_MAX);
-  const ids = await Promise.all(Array.from({ length: n }, (_, i) => kv().get(`${SERVER_JOBS(draftId)}:${i + 1}`)));
+  const ids: (string | null)[] = [];
+  for (let from = 1; from <= n; from += 25) {
+    const to = Math.min(n, from + 24);
+    ids.push(...(await Promise.all(Array.from({ length: to - from + 1 }, (_, i) => kv().get(`${SERVER_JOBS(draftId)}:${from + i}`)))));
+  }
   return ids.filter((j): j is string => !!j && JOB_ID.test(j));
+}
+
+/** The answer to a request for a preview the family has deleted. */
+export const previewGone = () => Response.json({ error: "This preview was deleted.", code: "deleted" }, { status: 410 });
+
+/**
+ * A route that submitted preview jobs for a draft (X-Draft) claims them before answering: they are noted under the
+ * preview, then its fence is checked. If the family deleted it meanwhile, the jobs are fenced (no poll ever stores
+ * their results) and the route answers `previewGone()`. Either the route sees the deletion, or the deletion (fence
+ * first, then this list) sees the jobs (Codex review, stage 4). True if the jobs may go on.
+ */
+export async function claimPreviewJobs(draftId: string, jobIds: string[]): Promise<boolean> {
+  if (!DRAFT_ID.test(draftId)) return true;
+  const ids = jobIds.filter((j) => JOB_ID.test(j));
+  await Promise.all(ids.map((id) => noteServerJob(draftId, id)));
+  if (!(await previewDeleted(draftId))) return true;
+  await Promise.all(ids.map((id) => kv().set(JOB_FENCE(id), "1", { ttlSeconds: JOB_FENCE_TTL })));
+  return false;
 }
 
 /** True when the family deleted this preview: it can't be ordered any more (checkout refuses it). */

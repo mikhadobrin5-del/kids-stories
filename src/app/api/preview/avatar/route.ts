@@ -1,6 +1,7 @@
 import { IMAGE_MODEL, avatarPrompt, falClient, falRun, parseAge, parseLook } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
 import { admit, guard } from "@/lib/guard";
+import { claimPreviewJobs, previewDeleted, previewGone } from "@/lib/privacy";
 import { readPhotoRefs, toUrl } from "@/lib/storage";
 
 // Step 1 of the preview: turn the photo(s) into the hero portrait. Returns queue job ids to poll.
@@ -9,6 +10,9 @@ export async function POST(request: Request) {
   // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
   const early = guard(request, "api");
   if (early) return early;
+  // The preview this is for (X-Draft): a deleted one gets nothing new, and its jobs are claimed under it.
+  const draft = request.headers.get("x-draft") ?? "";
+  if (await previewDeleted(draft)) return previewGone();
   const body = (await request.json().catch(() => null)) as {
     photoRefs?: unknown;
     photoRef?: unknown;
@@ -54,5 +58,6 @@ export async function POST(request: Request) {
   if (failed.length) console.error("avatar submit failed", failed.length, "of", count, failed[0]);
   if (!jobs.length) return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   const requestIds = jobs.map((j) => j.request_id);
+  if (!(await claimPreviewJobs(draft, requestIds))) return previewGone();
   return Response.json({ requestId: requestIds[0], requestIds });
 }

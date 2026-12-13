@@ -1,7 +1,7 @@
 import { VOICE_MODEL, falClient, falRun, firstAudioUrl } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
 import { admit, guard } from "@/lib/guard";
-import { dropPreviewJob, noteServerJob, previewDeleted } from "@/lib/privacy";
+import { dropPreviewJob, noteServerJob, previewDeleted, previewGone } from "@/lib/privacy";
 import { storeResult } from "@/lib/storage";
 import { type Lang, getStory, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
@@ -28,7 +28,7 @@ export async function POST(request: Request) {
 
   // The recordings say the child's name, so they belong to the preview (X-Draft) and go when it is deleted.
   const draft = request.headers.get("x-draft") ?? "";
-  if (await previewDeleted(draft)) return Response.json({ error: "This preview was deleted.", code: "deleted" }, { status: 410 });
+  if (await previewDeleted(draft)) return previewGone();
 
   const lines = story.scenes.map((sc) => personalize(lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption, name));
   const ticket = await admit(request, "voice", "studio", COST_CENTS.voiceLine * lines.length);
@@ -64,9 +64,7 @@ export async function POST(request: Request) {
         return `/api/media?ref=${encodeURIComponent(ref)}`;
       }),
     );
-    if (results.some((x) => x.status === "rejected" && x.reason instanceof Error && x.reason.message === DELETED)) {
-      return Response.json({ error: "This preview was deleted.", code: "deleted" }, { status: 410 });
-    }
+    if (results.some((x) => x.status === "rejected" && x.reason instanceof Error && x.reason.message === DELETED)) return previewGone();
     const failed = results.find((x) => x.status === "rejected");
     if (failed) throw failed.reason;
     const urls = results.map((x) => (x as PromiseFulfilledResult<string>).value);

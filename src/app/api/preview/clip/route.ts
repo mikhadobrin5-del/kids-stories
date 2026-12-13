@@ -1,6 +1,7 @@
 import { VIDEO_MODEL, clipPrompt, falClient, falRun, parseAge, parseLook } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
 import { admit, guard } from "@/lib/guard";
+import { claimPreviewJobs, previewDeleted, previewGone } from "@/lib/privacy";
 import { isRef, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -10,6 +11,9 @@ export async function POST(request: Request) {
   // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
   const early = guard(request, "api");
   if (early) return early;
+  // The preview this is for (X-Draft): a deleted one gets nothing new, and its jobs are claimed under it.
+  const draft = request.headers.get("x-draft") ?? "";
+  if (await previewDeleted(draft)) return previewGone();
   const body = (await request.json().catch(() => null)) as {
     imageRef?: unknown;
     story?: unknown;
@@ -47,5 +51,6 @@ export async function POST(request: Request) {
     console.error("clip submit failed", failed[0]);
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
+  if (!(await claimPreviewJobs(draft, [each[0].request_id]))) return previewGone();
   return Response.json({ requestId: each[0].request_id });
 }

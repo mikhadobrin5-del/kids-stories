@@ -20,6 +20,7 @@ import { getStory } from "@/lib/stories";
 import { GET as watch } from "@/app/api/watch/route";
 import { POST as erase } from "@/app/api/erase/route";
 import { POST as narrate } from "@/app/api/studio/voice/route";
+import { POST as submitClip } from "@/app/api/preview/clip/route";
 import { studioToken } from "@/lib/studio";
 import { GET as job } from "@/app/api/job/route";
 
@@ -39,6 +40,8 @@ vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout
 // A preview job at fal that has finished (the /api/job poll collects it).
 // Studio narration lines (fal.subscribe): each a new job with its recording.
 const voiceJobs = vi.hoisted(() => ({ n: 0, ids: [] as string[] }));
+const CLIP_JOB = "0f0e0d0c-bbbb-2222-3333-444455556666";
+const clipJobs = vi.hoisted(() => ({ during: null as null | (() => Promise<unknown>) }));
 vi.mock("@/lib/ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ai")>()),
   falClient: () => ({
@@ -48,6 +51,11 @@ vi.mock("@/lib/ai", async (importOriginal) => ({
       return { requestId, data: { audio: { url: "https://v3.fal.media/files/line.mp3" } } };
     },
     queue: {
+      // A picture or clip submitted to the queue (the preview routes).
+      submit: async () => {
+        await clipJobs.during?.();
+        return { request_id: CLIP_JOB };
+      },
       status: async () => ({ status: "COMPLETED" }),
       result: async () => ({ data: { images: [{ url: "https://v3.fal.media/files/out.jpg" }] } }),
     },
@@ -677,6 +685,40 @@ describe("deleting a preview from the preview page (task 06)", () => {
     expect(await finishPreviewErasures()).toBe(2);
     expect(bucket.keys()).not.toContain(photo);
     expect(bucket.keys()).not.toContain(portrait);
+  });
+
+  describe("a picture or clip submitted while the preview is deleted (Codex review, stage 4 round 21)", () => {
+    let ip = 0;
+    const clip = () =>
+      submitClip(
+        new Request("https://site.test/api/preview/clip", {
+          method: "POST",
+          headers: { "content-type": "application/json", host: "site.test", origin: "https://site.test", "x-forwarded-for": `10.1.0.${++ip}`, "x-draft": DRAFT_ID },
+          body: JSON.stringify({ story: "ocean-quest", scene: story.scenes[0].key, imageRef: `b2:${scenes[0]}` }),
+        }),
+      );
+    const pollClip = async () => (await job(new Request(`https://site.test/api/job?id=${CLIP_JOB}&kind=image`))).json();
+    const clipFiles = () => bucket.keys().filter((k) => k.includes(CLIP_JOB));
+    beforeEach(() => {
+      clipJobs.during = null;
+      vi.stubGlobal("fetch", async () => new Response(new Uint8Array([1, 2, 3])));
+    });
+
+    it("a job submitted during the deletion is fenced, and its result is never stored", async () => {
+      clipJobs.during = () => erasePreview(previewFiles, [], DRAFT_ID); // the family deletes while the clip is sent
+      const r = await clip();
+      expect(r.status).toBe(410);
+      expect((await pollClip()).status).toBe("failed"); // another tab polling it stores nothing
+      expect(clipFiles()).toEqual([]);
+    });
+
+    it("a job whose id never reached the browser is deleted with the preview by the draft's own list", async () => {
+      expect((await clip()).status).toBe(200);
+      await erasePreview(previewFiles, [], DRAFT_ID); // the browser didn't know the job yet
+      expect((await pollClip()).status).toBe("failed");
+      expect(clipFiles()).toEqual([]);
+      expect((await clip()).status).toBe(410); // nothing new for a deleted preview
+    });
   });
 
   describe("the studio narration (it says the child's name)", () => {
