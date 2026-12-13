@@ -52,6 +52,12 @@ export type OutboxItem = {
   leaseUntil: number;
   lastError: string;
   sentAt: string;
+  /**
+   * The exact message, composed once before its first send and reused by every retry: Resend refuses a reused
+   * idempotency key with a different payload, and a recomposed message would differ (fresh signed links).
+   * Cleared once sent.
+   */
+  mail?: { to: string; subject: string; text: string } | null;
 };
 
 export type StripeState = {
@@ -90,7 +96,7 @@ export type Order = OrderContent & {
   history: { at: string; status: OrderStatus; note: string }[];
 };
 
-export const outboxItem = (kind: OutboxKind): OutboxItem => ({ kind, status: "pending", attempts: 0, leaseUntil: 0, lastError: "", sentAt: "" });
+export const outboxItem = (kind: OutboxKind): OutboxItem => ({ kind, status: "pending", attempts: 0, leaseUntil: 0, lastError: "", sentAt: "", mail: null });
 
 const ORDER = (id: string) => `order:${id}`;
 const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;

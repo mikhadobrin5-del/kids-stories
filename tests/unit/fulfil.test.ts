@@ -2,6 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { send } = vi.hoisted(() => ({ send: vi.fn() }));
 vi.mock("resend", () => ({ Resend: class { emails = { send }; } }));
+const { toUrl } = vi.hoisted(() => ({ toUrl: vi.fn() }));
+vi.mock("@/lib/storage", async (original) => ({ ...(await original<typeof import("@/lib/storage")>()), toUrl }));
 
 import { MAX_ATTEMPTS, flushOutbox, paidEmail, studioEmail } from "@/lib/fulfil";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
@@ -48,6 +50,8 @@ beforeEach(async () => {
   await store();
   send.mockReset();
   send.mockResolvedValue(ok);
+  toUrl.mockReset();
+  toUrl.mockImplementation(async (ref: string) => ref);
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -101,6 +105,21 @@ describe("order emails (tasks 04, 07)", () => {
     expect((await item("customer-paid")).lastError).toBe("network down");
     expect(await flushOutbox(order.id)).toBe(2);
     expect((await item("studio-new-order")).status).toBe("sent");
+  });
+  it("a retry sends the very same message, even when links would be signed afresh (Codex review, stage 2 round 3)", async () => {
+    mailEnv();
+    let n = 0;
+    toUrl.mockImplementation(async (ref: string) => `${ref}?sig=${++n}`);
+    send.mockResolvedValueOnce({ data: null, error: { message: "socket hang up" } });
+    await flushOutbox(order.id);
+    expect((await item("studio-new-order")).status).toBe("pending");
+    await flushOutbox(order.id);
+    const studio = (send.mock.calls as unknown as [{ to: string; text: string }, { idempotencyKey: string }][]).filter(
+      ([, o]) => o.idempotencyKey === `${order.id}:studio-new-order`,
+    );
+    expect(studio).toHaveLength(2);
+    expect(studio[1][0]).toEqual(studio[0][0]);
+    expect((await item("studio-new-order"))).toMatchObject({ status: "sent", mail: null });
   });
   it("gives up after the last attempt and says so", async () => {
     mailEnv();

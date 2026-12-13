@@ -89,17 +89,21 @@ export async function flushOutbox(orderId: string): Promise<number> {
   const order = await getOrder(orderId);
   if (!order) return 0;
   let sent = 0;
-  for (const { kind } of order.outbox) {
-    // Lease the item: only one flush sends it.
+  for (const snapshot of order.outbox) {
+    const { kind } = snapshot;
     const now = Date.now();
+    if (!due(snapshot, now)) continue;
+    // Compose once; the lease below stores it, and a message already stored by an earlier attempt always wins.
+    const composed = snapshot.mail ?? (await compose(order, kind));
+    // Lease the item: only one flush sends it.
     const leased = await updateOrder(orderId, (o) => {
       const item = o.outbox.find((x) => x.kind === kind);
       if (!item || !due(item, now)) return null;
-      Object.assign(item, { status: "sending", leaseUntil: now + LEASE_MS, attempts: item.attempts + 1 });
+      Object.assign(item, { status: "sending", leaseUntil: now + LEASE_MS, attempts: item.attempts + 1, mail: item.mail ?? composed });
       return o;
     });
     if (!leased?.changed) continue;
-    const mail = await compose(leased.order, kind);
+    const mail = leased.order.outbox.find((x) => x.kind === kind)?.mail ?? composed;
     let error = "";
     if (!mail.to) error = "no recipient configured";
     else {
@@ -115,7 +119,7 @@ export async function flushOutbox(orderId: string): Promise<number> {
       const item = o.outbox.find((x) => x.kind === kind);
       if (!item || item.status !== "sending") return null;
       if (error) Object.assign(item, { status: item.attempts >= MAX_ATTEMPTS ? "failed" : "pending", leaseUntil: 0, lastError: error });
-      else Object.assign(item, { status: "sent", leaseUntil: 0, lastError: "", sentAt: new Date().toISOString() });
+      else Object.assign(item, { status: "sent", leaseUntil: 0, lastError: "", sentAt: new Date().toISOString(), mail: null });
       return o;
     });
     if (error) console.error(`order ${orderId}: email ${kind} failed (attempt ${leased.order.outbox.find((x) => x.kind === kind)?.attempts})`, error);

@@ -168,7 +168,8 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   `stripe.duplicates`, the history says DUPLICATE and the studio gets an email to refund it.
 - **Emails (outbox)**: the transition to `paid` writes the owed emails into the order itself (`outbox`), in the same
   compare-and-set. `flushOutbox` (`src/lib/fulfil.ts`) runs after the webhook response and whenever the status page
-  sees an owed email: it leases each item for 60 s, sends with Resend idempotency key `<order>:<kind>`, checks the
+  sees an owed email: it composes the message once and stores it on the item (a retry must send the identical
+  payload, or Resend refuses the reused key), leases each item for 60 s, sends with Resend idempotency key `<order>:<kind>`, checks the
   returned `error`, and puts a failed item back (up to 8 attempts, then `failed` for a person to look at).
   Emails need `RESEND_API_KEY` + `EMAIL_FROM`; Preview deployments without them send nothing and keep the items owed.
 - **Statuses after payment** (queued → rendering → review → ready → delivered, refunded, cancelled) are defined;
