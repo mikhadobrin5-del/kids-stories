@@ -19,6 +19,7 @@ type Detail = Summary & {
   consent: { version: string; at: string };
   amountCents: number;
   erasedAt: string | null;
+  erasePending: boolean;
   delivery: { url: string; createdAt: string; revokedAt: string | null } | null;
   history: { at: string; status: string; note: string }[];
   duplicates: string[];
@@ -213,6 +214,11 @@ function One({ id }: { id: string }) {
       </div>
       {error && <p className="font-bold text-red-700">{error}</p>}
       {o.erasedAt && <p className="rounded-2xl bg-black/5 p-3 font-bold">Data erased {when(o.erasedAt)}. The payment record stays.</p>}
+      {o.erasePending && (
+        <p className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">
+          Some stored files are not deleted yet (storage was unreachable). Use &ldquo;Finish erasing&rdquo; below; the daily check also retries.
+        </p>
+      )}
       {o.duplicates.length > 0 && <p className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">Paid twice: refund session(s) {o.duplicates.join(", ")} in Stripe.</p>}
 
       <div className="card space-y-3 p-4">
@@ -332,6 +338,11 @@ function One({ id }: { id: string }) {
             {m.kind} <Badge s={m.status} /> {m.attempts > 0 && `· ${m.attempts} tries`} {m.lastError && <span className="text-red-700">· {m.lastError}</span>}
           </p>
         ))}
+        {o.erasePending && (
+          <button className="mt-2 text-sm font-bold text-red-700 underline" disabled={busy} onClick={() => run({ action: "erase", note: "retry" })}>
+            Finish erasing
+          </button>
+        )}
         {!o.erasedAt && (
           <button
             className="mt-2 text-sm font-bold text-red-700 underline"

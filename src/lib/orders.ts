@@ -102,6 +102,8 @@ export type Order = OrderContent & {
   filesSecuredAt?: string | null;
   /** Stored files an erase still has to delete (kept until the deletion succeeds, so an erase can be re-run). */
   eraseQueue?: string[];
+  /** When an erase finished deleting the stored files. `erasedAt` without it: the deletion still has to be finished. */
+  erasedFilesAt?: string | null;
   /** The family's private link to the finished movie (task 06): revocable, never the file's own address. */
   delivery?: { token: string; createdAt: string; revokedAt: string | null } | null;
   /** Set when the child's data was erased (task 06): names, emails, photos and files are gone, the record stays. */
@@ -115,7 +117,7 @@ const ORDER = (id: string) => `order:${id}`;
 // Two lists of order ids, newest first. "all" (every checkout, capped) feeds the desk's full view. "paid" (every
 // order that was ever paid, never trimmed) is the one the worker and the desk rely on: the webhook writes it and
 // answers 500 if it can't, so Stripe retries until it is there.
-const INDEX = { all: "orders:index", paid: "orders:paid" } as const;
+const INDEX = { all: "orders:index", paid: "orders:paid", erasing: "orders:erasing" } as const;
 const ALL_MAX = 2000;
 export type OrderView = keyof typeof INDEX;
 export const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;
@@ -252,6 +254,19 @@ async function addToIndex(view: OrderView, id: string): Promise<void> {
 
 /** Records a paid order in the list the worker and the desk read. Called by the webhook; throws on failure. */
 export const indexPaidOrder = (id: string) => addToIndex("paid", id);
+
+/** Orders whose erase hasn't finished deleting files: the daily cron finishes them. */
+export const markErasing = (id: string) => addToIndex("erasing", id);
+
+export async function unmarkErasing(id: string): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    const raw = await kv().get(INDEX.erasing);
+    const ids = raw ? (JSON.parse(raw) as string[]) : [];
+    if (!ids.includes(id)) return;
+    if (await kv().cas(INDEX.erasing, raw, JSON.stringify(ids.filter((x) => x !== id)))) return;
+  }
+  throw new Error("order index erasing: too many concurrent updates");
+}
 
 /** A page of one list, newest first, and the list's length. */
 export async function listOrderIds(view: OrderView = "paid", offset = 0, limit = 100): Promise<{ ids: string[]; total: number }> {

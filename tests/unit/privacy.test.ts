@@ -1,8 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { B2_ENV, shared as bucket } from "../helpers/fake-b2";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
-import { DRAFT, type OrderContent, getOrder, orderForDraft, transition, updateOrder } from "@/lib/orders";
-import { deliveryLink, eraseOrder, erasePreview, movieForToken, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
+import { DRAFT, type OrderContent, getOrder, listOrderIds, orderForDraft, transition, updateOrder } from "@/lib/orders";
+import { deliveryLink, eraseOrder, erasePreview, finishPendingErasures, movieForToken, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
 import { type MediaInfo, type Provider, SHOT_MS, advance, approve, redo, startProduction } from "@/lib/production";
 import { eraseStored } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
@@ -189,6 +189,25 @@ describe("erasing an order (task 06)", () => {
     expect(await deliveryLink(id)).toBeNull();
     expect(await kv().get(DRAFT(DRAFT_ID, "single"))).toBeNull(); // the next checkout starts a new order
     expect((await startProduction(id)).ok).toBe(false);
+  });
+
+  it("an erase whose file deletion fails stays pending until it is finished (Codex review, stage 3 round 5)", async () => {
+    await readyOrder();
+    bucket.hooks.failDeletes = 1; // storage unreachable half-way
+    await expect(eraseOrder(id, "parent asked")).rejects.toThrow("ServiceUnavailable");
+    let o = (await getOrder(id))!;
+    expect(o.erasedAt).toBeTruthy(); // scrubbed already
+    expect(o.erasedFilesAt).toBeNull(); // but files remain: the desk shows "Finish erasing"
+    expect(bucket.count(`orders/${id}/`)).toBeGreaterThan(0);
+    expect((await listOrderIds("erasing")).ids).toEqual([id]);
+    expect(await finishPendingErasures()).toBe(1); // what the daily cron runs
+    o = (await getOrder(id))!;
+    expect(o.erasedFilesAt).toBeTruthy();
+    expect(o.eraseQueue).toEqual([]);
+    expect(bucket.keys()).toEqual([neighbour]);
+    expect((await listOrderIds("erasing")).ids).toEqual([]);
+    expect(o.history.at(-1)!.note).toContain("erase finished");
+    expect(await finishPendingErasures()).toBe(0);
   });
 
   it("closes an unpaid order's open checkout page first", async () => {

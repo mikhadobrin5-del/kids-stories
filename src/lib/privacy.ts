@@ -1,7 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import { kv } from "@/lib/kv";
-import { DRAFT, type Order, getOrder, updateOrder } from "@/lib/orders";
+import { DRAFT, type Order, getOrder, listOrderIds, markErasing, unmarkErasing, updateOrder } from "@/lib/orders";
 import { copyIntoOrder, eraseStored, isOrderRef, isRef, privateStorage } from "@/lib/storage";
 import { stripe } from "@/lib/stripe";
 
@@ -124,6 +124,8 @@ async function closeCheckout(o: Order): Promise<void> {
 export async function eraseOrder(orderId: string, note: string): Promise<EraseReport | null> {
   const o = await getOrder(orderId);
   if (!o) return null;
+  // Listed first, so an erase that fails half-way is finished by the daily cron (finishPendingErasures).
+  await markErasing(orderId);
   await closeCheckout(o);
   const at = new Date().toISOString();
   let providerCopies = 0;
@@ -161,6 +163,7 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
       outbox: cur.outbox.map((m) => ({ ...m, mail: null, status: m.status === "sent" ? "sent" : "failed", lastError: m.status === "sent" ? m.lastError : "erased" })),
       delivery: cur.delivery ? { ...cur.delivery, revokedAt: cur.delivery.revokedAt ?? at } : null,
       erasedAt: cur.erasedAt ?? at,
+      erasedFilesAt: null, // set once the stored files are gone
     };
   });
   if (!fenced) return null;
@@ -171,15 +174,36 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
   // fence) and every file the order pointed to.
   const queue = fenced.order.eraseQueue ?? [];
   const removedVersions = await eraseStored(queue, `orders/${o.id}/`);
+  const what = o.erasedAt ? "erase finished" : "data erased";
   await updateOrder(orderId, (cur) => ({
     ...cur,
     eraseQueue: (cur.eraseQueue ?? []).filter((r) => !queue.includes(r)),
+    erasedFilesAt: new Date().toISOString(),
     history: [
       ...cur.history,
-      { at, status: cur.status, note: `data erased${note ? `: ${note}` : ""} (${removedVersions} stored versions removed, ${providerCopies} provider copies expire within 30 days)` },
+      { at, status: cur.status, note: `${what}${note ? `: ${note}` : ""} (${removedVersions} stored versions removed, ${providerCopies} provider copies expire within 30 days)` },
     ],
   }));
+  await unmarkErasing(orderId).catch((e) => console.error(`order ${orderId}: erasing list`, e)); // the cron skips finished ones
   return { removedVersions, providerCopies, at };
+}
+
+/** Finishes every erase whose file deletion failed (daily cron). Returns how many it finished. */
+export async function finishPendingErasures(): Promise<number> {
+  const { ids } = await listOrderIds("erasing", 0, 500);
+  let done = 0;
+  for (const id of ids) {
+    const o = await getOrder(id);
+    try {
+      if (o && !o.erasedFilesAt) {
+        await eraseOrder(id, "finished by the daily check");
+        done++;
+      } else await unmarkErasing(id);
+    } catch (e) {
+      console.error(`order ${id}: erase still unfinished`, e);
+    }
+  }
+  return done;
 }
 
 /**

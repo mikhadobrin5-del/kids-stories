@@ -14,7 +14,7 @@ export function fakeBucket() {
   const keys = () => [...new Set(versions.map((v) => v.Key))].sort();
   const count = (prefix = "") => versions.filter((v) => v.Key.startsWith(prefix)).length;
   /** Runs once while the next copy is in flight (source read, copy not landed yet), to interleave other work. */
-  const hooks: { beforeCopy: (() => Promise<void>) | null } = { beforeCopy: null };
+  const hooks: { beforeCopy: (() => Promise<void>) | null; failDeletes: number } = { beforeCopy: null, failDeletes: 0 };
   return { versions, add, keys, count, hooks };
 }
 
@@ -43,6 +43,10 @@ export function fakeS3Module(b: FakeBucket, pageSize = 2) {
       if (hook) await hook();
       b.add(i.Key!);
     } else if (c instanceof DeleteObjectCommand) {
+      if (b.hooks.failDeletes > 0) {
+        b.hooks.failDeletes--;
+        throw Object.assign(new Error("ServiceUnavailable"), { name: "ServiceUnavailable" });
+      }
       const at = b.versions.findIndex((v) => v.Key === i.Key && v.VersionId === i.VersionId);
       if (at >= 0) b.versions.splice(at, 1);
     } else if (c instanceof ListObjectVersionsCommand) {

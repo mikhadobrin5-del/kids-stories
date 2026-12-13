@@ -46,6 +46,7 @@ async function detail(o: Order) {
     consent: o.consent,
     amountCents: o.amountCents,
     erasedAt: o.erasedAt ?? null,
+    erasePending: !!o.erasedAt && !o.erasedFilesAt,
     delivery: o.delivery ? { url: o.delivery.revokedAt ? "" : `/watch?t=${o.delivery.token}`, createdAt: o.delivery.createdAt, revokedAt: o.delivery.revokedAt } : null,
     history: o.history,
     duplicates: o.stripe.duplicates,

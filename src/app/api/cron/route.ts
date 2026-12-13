@@ -3,7 +3,7 @@ import { falProvider } from "@/lib/fal-provider";
 import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
 import { PAID, getOrder, listOrderIds } from "@/lib/orders";
-import { secureOrderFiles } from "@/lib/privacy";
+import { finishPendingErasures, secureOrderFiles } from "@/lib/privacy";
 import { ACTIVE, advance } from "@/lib/production";
 
 export const maxDuration = 300;
@@ -58,5 +58,10 @@ export async function GET(request: Request) {
     if (!complete || ids.length < PAGE) break;
   }
   if (!complete) console.error(`cron: stopped after ${orders} orders (time budget); the rest wait for the next run`);
-  return Response.json({ orders, advanced, emails, complete });
+  // Erases whose file deletion failed (paid or not): finish them.
+  const erasures = await finishPendingErasures().catch((e) => {
+    console.error("cron: erasures", e);
+    return 0;
+  });
+  return Response.json({ orders, advanced, emails, erasures, complete });
 }
