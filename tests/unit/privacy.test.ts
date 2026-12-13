@@ -28,12 +28,14 @@ vi.mock("@aws-sdk/client-s3", async () => {
   return f.fakeS3Module(f.shared);
 });
 vi.mock("@aws-sdk/s3-request-presigner", async () => (await import("../helpers/fake-b2")).fakePresigner());
+const OPEN = async (id: string): Promise<Record<string, unknown>> => ({ id, status: "open" });
 const checkout = vi.hoisted(() => ({
   expire: vi.fn(async (id: string) => ({ id })),
-  retrieve: vi.fn(async (id: string) => ({ id, status: "open" })),
+  retrieve: vi.fn(async (id: string): Promise<Record<string, unknown>> => ({ id, status: "open" })),
   create: vi.fn(async (...args: [unknown, { idempotencyKey: string }]) => ({ id: "cs_test_replayed", args })),
 }));
-vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout } }) }));
+const intents = vi.hoisted(() => ({ status: "processing" }));
+vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout }, paymentIntents: { retrieve: async (id: string) => ({ id, status: intents.status }) } }) }));
 // A preview job at fal that has finished (the /api/job poll collects it).
 // Studio narration lines (fal.subscribe): each a new job with its recording.
 const voiceJobs = vi.hoisted(() => ({ n: 0, ids: [] as string[] }));
@@ -88,6 +90,7 @@ beforeEach(async () => {
   scenes.forEach((k) => bucket.add(k));
   bucket.add(neighbour);
   for (const f of Object.values(checkout)) f.mockClear();
+  checkout.retrieve.mockImplementation(OPEN);
   id = (await orderForDraft(DRAFT_ID, content, "v1")).id;
 });
 afterEach(() => {
@@ -553,6 +556,34 @@ describe("deleting a preview from the preview page (task 06)", () => {
     expect(bucket.keys()).toEqual(expect.arrayContaining([`orders/${id}/photo-1.jpg`, `orders/${id}/portrait.png`, `orders/${id}/scene-1.jpg`]));
     expect(bucket.keys()).not.toContain(photo); // the preview's own copy is gone
     expect((await listOrderIds("erasing")).ids).toEqual([]);
+  });
+
+  it("a checkout Stripe completed before its webhook arrived keeps its order (Codex review, stage 4 round 20)", async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    await updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_done", sessionUrl: "https://checkout.test/1", expiresAt: 1 } }));
+    checkout.retrieve.mockImplementation(async (sid: string) => ({ id: sid, status: "complete", payment_status: "paid", payment_intent: "pi_1" }));
+    const r = await erasePreview(previewFiles, [], DRAFT_ID);
+    expect(r.ordersKept).toBe(1);
+    expect(checkout.expire).not.toHaveBeenCalled();
+    const o = (await getOrder(id))!;
+    expect(o).toMatchObject({ status: "checkout", childName: "Zorbalina" }); // the webhook marks it paid when it comes
+    expect(o.erasedAt).toBeUndefined();
+    expect(o.filesSecuredAt).toBeTruthy();
+    expect(bucket.keys()).toEqual(expect.arrayContaining([`orders/${id}/photo-1.jpg`, `orders/${id}/scene-1.jpg`]));
+    expect(bucket.keys()).not.toContain(photo);
+    expect((await listOrderIds("erasing")).ids).toEqual([]);
+  });
+
+  it("a bank payment on its way keeps its order; one that failed doesn't (Codex review, stage 4 round 20)", async () => {
+    vi.stubEnv("STRIPE_SECRET_KEY", "sk_test_x");
+    await updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_bank", sessionUrl: "https://checkout.test/1", expiresAt: 1 } }));
+    checkout.retrieve.mockImplementation(async (sid: string) => ({ id: sid, status: "complete", payment_status: "unpaid", payment_intent: "pi_bank" }));
+    intents.status = "processing";
+    expect(await eraseOrder(id, "the family deleted the preview", { unpaidOnly: true })).toBeNull();
+    expect((await getOrder(id))!.erasedAt).toBeUndefined();
+    intents.status = "requires_payment_method"; // the bank refused it: nothing is coming
+    expect(await eraseOrder(id, "the family deleted the preview", { unpaidOnly: true })).not.toBeNull();
+    expect((await getOrder(id))!.erasedAt).toBeTruthy();
   });
 
   it("the daily check never starts an erase of an order that took money (Codex review, stage 4 round 18)", async () => {

@@ -1,5 +1,6 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
+import type Stripe from "stripe";
 import { kv } from "@/lib/kv";
 import { OFFERS, type OfferKey } from "@/lib/offers";
 import { DRAFT, DRAFT_ID, type Order, getOrder, listOrderIds, markErasing, requeueErase, unmarkErasing, updateOrder } from "@/lib/orders";
@@ -96,9 +97,11 @@ const stripeCode = (e: unknown) => (e as { statusCode?: number }).statusCode ?? 
  * Closes every checkout page an unpaid order may still have: the recorded session, and the one a checkout attempt
  * may have created without recording it (`stripe.pending`: replaying the same idempotency key returns that session,
  * or a new one that is closed at once). Throws when Stripe can't be reached, so the erase is retried as a whole.
+ * Returns true when one of them was already completed and took money, or may still (a bank payment on its way):
+ * its webhook just hasn't arrived yet.
  */
-async function closeCheckout(o: Order): Promise<void> {
-  if (!process.env.STRIPE_SECRET_KEY || !["checkout", "payment_failed"].includes(o.status)) return;
+async function closeCheckout(o: Order): Promise<boolean> {
+  if (!process.env.STRIPE_SECRET_KEY || !["checkout", "payment_failed"].includes(o.status)) return false;
   const ids = o.stripe.sessionId ? [o.stripe.sessionId] : [];
   if (o.stripe.pending) {
     try {
@@ -112,16 +115,30 @@ async function closeCheckout(o: Order): Promise<void> {
       if (!(code >= 400 && code < 500 && code !== 409 && code !== 429)) throw e;
     }
   }
+  let paying = false;
   for (const id of ids) {
-    const s = await stripe().checkout.sessions.retrieve(id);
-    if (s.status !== "open") continue;
-    try {
-      await stripe().checkout.sessions.expire(id);
-    } catch (e) {
-      // Paid at this very moment: the webhook marks it "PAID AFTER ERASE: refund it".
-      if ((await stripe().checkout.sessions.retrieve(id)).status === "open") throw e;
+    let s = await stripe().checkout.sessions.retrieve(id);
+    if (s.status === "open") {
+      try {
+        await stripe().checkout.sessions.expire(id);
+        continue;
+      } catch (e) {
+        // Paid at this very moment (a desk erase goes on, and the webhook marks it "PAID AFTER ERASE: refund it").
+        s = await stripe().checkout.sessions.retrieve(id);
+        if (s.status === "open") throw e;
+      }
     }
+    if (await moneyOnItsWay(s)) paying = true;
   }
+  return paying;
+}
+
+/** A completed checkout that took money, or may still: paid, or a bank payment that hasn't failed (yet). */
+async function moneyOnItsWay(s: Stripe.Checkout.Session): Promise<boolean> {
+  if (s.status !== "complete") return false;
+  if (s.payment_status !== "unpaid") return true;
+  const pi = typeof s.payment_intent === "string" ? await stripe().paymentIntents.retrieve(s.payment_intent) : s.payment_intent;
+  return !pi || !["requires_payment_method", "canceled"].includes(pi.status);
 }
 
 /** Orders that took no money (and none is on its way). */
@@ -141,8 +158,8 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
   const o = await getOrder(orderId);
   if (!o) return null;
   // With unpaidOnly (a preview deletion, the daily check), an order that took money keeps its movie: a payment that
-  // won the race against this erase stops it before anything is scrubbed (Codex review, stage 4). An erase that
-  // already began is always finished.
+  // won the race against this erase, or a checkout Stripe completed whose webhook hasn't arrived yet, stops it
+  // before anything is scrubbed (Codex review, stage 4). An erase that already began is always finished.
   const refused = (cur: Order) => !!opts.unpaidOnly && !cur.erasedAt && !UNPAID.has(cur.status);
   if (refused(o)) {
     await unmarkErasing(orderId);
@@ -150,7 +167,11 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
   }
   // Listed first, so an erase that fails half-way is finished by the daily cron (finishPendingErasures).
   await markErasing(orderId);
-  await closeCheckout(o);
+  // Stripe may have taken the money already, its webhook still on the way: then the order is not "unpaid".
+  if ((await closeCheckout(o)) && opts.unpaidOnly && !o.erasedAt) {
+    await unmarkErasing(orderId);
+    return null;
+  }
   const at = new Date().toISOString();
   let providerCopies = 0;
   let round = 0;
@@ -305,8 +326,8 @@ export async function dropOrderOfDeletedPreview(o: Order): Promise<boolean> {
  *   in another tab afterwards (a payment landing at that very moment is flagged "PAID AFTER ERASE: refund it");
  * - one that took money, or may still (a bank payment on its way), keeps its movie: its files are copied into its
  *   own folder first, and if that fails the deletion fails too, so the family can try again and nothing the movie
- *   needs is lost. So does an unpaid one whose payment is recorded before the erase scrubs it: the erase checks
- *   again inside its atomic update and stands down.
+ *   needs is lost. So does an "unpaid" one whose checkout Stripe has completed (its webhook still on the way), or
+ *   whose payment is recorded before the erase scrubs it: the erase checks both and stands down.
  * Returns how many orders keep their own copy.
  */
 async function settleDraftOrders(draftId: string): Promise<number> {

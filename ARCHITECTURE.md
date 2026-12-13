@@ -141,7 +141,8 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   the preview (`erased-draft:<id>`: checkout refuses it, before and after creating an order) and settles its orders:
   an unpaid one is erased (its checkout page closes); a paid one copies its files into `orders/<id>/` first, or the
   deletion fails and can be retried. The erase checks "still unpaid" again inside its atomic scrub
-  (`eraseOrder(…, { unpaidOnly })`), so a payment recorded in between keeps the order, which then secures its files. Only preview references are accepted; their random names are the proof of ownership. The browser also sends
+  (`eraseOrder(…, { unpaidOnly })`), so a payment recorded in between keeps the order, which then secures its files.
+  So does a checkout Stripe already completed whose webhook hasn't arrived (paid, or a bank payment not failed yet). Only preview references are accepted; their random names are the proof of ownership. The browser also sends
   its own draft's job ids (kept per draft, never another story's): each is fenced (`erased-job:<id>`, 32 days) and its result, stored as `previews/<job id>.<ext>`, is
   deleted by id; a `/api/job` poll that stores a result checks the fence afterwards and deletes its own copy, so a
   scene still being collected during the delete is never kept. The studio narration is stored by its own route
