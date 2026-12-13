@@ -133,11 +133,17 @@ export class RestKv implements Kv {
 
 let store: Kv | null = null;
 
+/** The shared store's URL and token, or null when either is missing (then kv() is per-instance memory). */
+export function kvCredentials(env: NodeJS.ProcessEnv = process.env): { url: string; token: string } | null {
+  const url = env.KV_REST_API_URL || env.UPSTASH_REDIS_REST_URL;
+  const token = env.KV_REST_API_TOKEN || env.UPSTASH_REDIS_REST_TOKEN;
+  return url && token ? { url, token } : null;
+}
+
 export function kv(): Kv {
   if (store) return store;
-  const url = process.env.KV_REST_API_URL || process.env.UPSTASH_REDIS_REST_URL;
-  const token = process.env.KV_REST_API_TOKEN || process.env.UPSTASH_REDIS_REST_TOKEN;
-  store = url && token ? new RestKv(url, token) : new MemoryKv();
+  const c = kvCredentials();
+  store = c ? new RestKv(c.url, c.token) : new MemoryKv();
   return store;
 }
 

@@ -1,6 +1,6 @@
-import { VOICE_MODEL, falClient, firstAudioUrl } from "@/lib/ai";
+import { VOICE_MODEL, falClient, falRun, firstAudioUrl } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
-import { admit } from "@/lib/guard";
+import { admit, guard } from "@/lib/guard";
 import { storeResult } from "@/lib/storage";
 import { type Lang, getStory, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
@@ -13,6 +13,9 @@ const NAME = /^[\p{L}][\p{L}\p{M} .'-]{0,39}$/u;
 // One call per film (~600 characters, about $0.06). Lines are made in parallel, each knowing
 // its neighbours so the voice flows from scene to scene.
 export async function POST(request: Request) {
+  // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
+  const early = guard(request, "api");
+  if (early) return early;
   const body = (await request.json().catch(() => null)) as { story?: unknown; lang?: unknown; name?: unknown; voice?: unknown } | null;
   const story = typeof body?.story === "string" ? getStory(body.story) : undefined;
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
@@ -39,6 +42,7 @@ export async function POST(request: Request) {
             previous_text: lines[i - 1],
             next_text: lines[i + 1],
           },
+          ...falRun("narration", "studio"),
         });
         const url = firstAudioUrl(r.data);
         if (!url) throw new Error("no audio");

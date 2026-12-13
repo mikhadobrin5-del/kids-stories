@@ -2,12 +2,46 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryKv } from "@/lib/kv";
 
 type CreateArgs = [Record<string, unknown>, { idempotencyKey: string }];
+type FakeSession = { id: string; url: string | null; status: "open" | "complete" | "expired"; expires_at: number };
+
+// A small fake of Stripe Checkout that keeps Stripe's idempotency rules: the same key with the same parameters
+// returns the same session; the same key with other parameters is a 400.
+const fake = vi.hoisted(() => ({
+  sessions: new Map<string, FakeSession>(),
+  byKey: new Map<string, { params: string; id: string }>(),
+  next: null as null | "lost" | "invalid", // what the next create does: lose its response, or be refused
+  expireRace: false, // the old session completes just as we try to expire it
+}));
 const create = vi.fn(async (params: Record<string, unknown>, opts: { idempotencyKey: string }) => {
-  void params;
-  return { id: `cs_test_${opts.idempotencyKey}`, url: `https://checkout.stripe.test/${opts.idempotencyKey}`, expires_at: Math.floor(Date.now() / 1000) + 1800 };
+  const seen = fake.byKey.get(opts.idempotencyKey);
+  if (seen && seen.params !== JSON.stringify(params)) throw Object.assign(new Error("idempotency_error"), { statusCode: 400 });
+  if (!seen && fake.next === "invalid") {
+    fake.next = null;
+    throw Object.assign(new Error("invalid_request"), { statusCode: 400 });
+  }
+  let s = seen && fake.sessions.get(seen.id);
+  if (!s) {
+    const id = `cs_test_${fake.sessions.size + 1}`;
+    s = { id, url: `https://checkout.stripe.test/${id}`, status: "open", expires_at: Math.floor(Date.now() / 1000) + 24 * 3600 };
+    fake.sessions.set(id, s);
+    fake.byKey.set(opts.idempotencyKey, { params: JSON.stringify(params), id });
+  }
+  if (fake.next === "lost") {
+    fake.next = null;
+    throw new Error("socket hang up"); // Stripe made the session, but we never heard back
+  }
+  return { ...s };
+});
+const retrieve = vi.fn(async (id: string) => ({ ...fake.sessions.get(id)! }));
+const expire = vi.fn(async (id: string) => {
+  const s = fake.sessions.get(id)!;
+  if (fake.expireRace) s.status = "complete";
+  if (s.status !== "open") throw Object.assign(new Error("session not open"), { statusCode: 400 });
+  s.status = "expired";
+  return { ...s };
 });
 vi.mock("@/lib/stripe", () => ({
-  stripe: () => ({ checkout: { sessions: { create } } }),
+  stripe: () => ({ checkout: { sessions: { create, retrieve, expire } } }),
   siteUrl: () => "https://site.test",
 }));
 
@@ -55,8 +89,16 @@ async function route(env: Record<string, string>) {
 
 afterEach(() => {
   vi.unstubAllEnvs();
-  create.mockClear();
+  for (const f of [create, retrieve, expire]) f.mockClear();
+  fake.sessions.clear();
+  fake.byKey.clear();
+  fake.next = null;
+  fake.expireRace = false;
 });
+
+/** Pretend the stored session is past the moment we stop offering it (as if a day went by). */
+const age = (orders: typeof import("@/lib/orders"), id: string) =>
+  orders.updateOrder(id, (o) => ({ ...o, stripe: { ...o.stripe, expiresAt: Math.floor(Date.now() / 1000) - 1 } }));
 
 describe("checkout while sales are closed (task 01)", () => {
   const closed: [string, Record<string, string>, string][] = [
@@ -119,13 +161,75 @@ describe("checkout when open (tasks 03, 04)", () => {
     expect(new Set(all.map((x) => x.url)).size).toBe(1);
   });
 
-  it("opens a new session (new key) once the old one has expired", async () => {
+  it("sends Stripe no time-based parameter, so a retry repeats the exact request", async () => {
+    const { POST } = await route(OPEN);
+    await POST(post(order));
+    const [params] = create.mock.calls[0] as unknown as CreateArgs;
+    expect(params.expires_at).toBeUndefined();
+  });
+
+  it("expires the old session at Stripe before it opens a replacement (no two payable sessions)", async () => {
     const { POST, orders } = await route(OPEN);
     const a = await (await POST(post(order))).json();
-    await orders.updateOrder(a.orderId, (o) => ({ ...o, stripe: { ...o.stripe, expiresAt: Math.floor(Date.now() / 1000) - 1 } }));
+    await age(orders, a.orderId);
     const b = await (await POST(post(order))).json();
+    expect(expire).toHaveBeenCalledWith("cs_test_1");
+    expect(fake.sessions.get("cs_test_1")?.status).toBe("expired");
     expect(b.url).not.toBe(a.url);
     expect((create.mock.calls[1] as unknown as CreateArgs)[1].idempotencyKey).toBe(`checkout:${a.orderId}:2`);
+    expect([...fake.sessions.values()].filter((x) => x.status === "open")).toHaveLength(1);
+  });
+
+  it("does not replace a session the family has already paid: it shows the order status instead", async () => {
+    const { POST, orders } = await route(OPEN);
+    const a = await (await POST(post(order))).json();
+    fake.sessions.get("cs_test_1")!.status = "complete";
+    await age(orders, a.orderId);
+    const b = await (await POST(post(order))).json();
+    expect(b).toMatchObject({ orderId: a.orderId, status: "confirming", url: `/success?order=${a.orderId}` });
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("notices a payment that lands while the old session is being expired", async () => {
+    const { POST, orders } = await route(OPEN);
+    const a = await (await POST(post(order))).json();
+    await age(orders, a.orderId);
+    fake.expireRace = true;
+    const b = await (await POST(post(order))).json();
+    expect(b.status).toBe("confirming");
+    expect(create).toHaveBeenCalledOnce();
+  });
+
+  it("after a lost response, the retry repeats the same key and the same parameters and gets the same session", async () => {
+    const { POST } = await route(OPEN);
+    fake.next = "lost";
+    expect((await POST(post(order))).status).toBe(502);
+    const b = await (await POST(post({ ...order, email: "new@site.test" }))).json(); // the form may change meanwhile
+    expect(b.url).toBe("https://checkout.stripe.test/cs_test_1");
+    const [[p1, o1], [p2, o2]] = create.mock.calls as unknown as CreateArgs[];
+    expect(o2.idempotencyKey).toBe(o1.idempotencyKey);
+    expect(p2).toEqual(p1);
+    expect(fake.sessions.size).toBe(1);
+  });
+
+  it("after Stripe refuses an attempt, the next click uses a fresh key (Stripe would repeat the refusal)", async () => {
+    const { POST } = await route(OPEN);
+    fake.next = "invalid";
+    const r = await POST(post(order));
+    expect(r.status).toBe(502);
+    const b = await (await POST(post(order))).json();
+    const keys = (create.mock.calls as unknown as CreateArgs[]).map(([, o]) => o.idempotencyKey);
+    expect(keys).toEqual([`checkout:${b.orderId}:1`, `checkout:${b.orderId}:2`]);
+    expect(b.url).toMatch(/^https:\/\/checkout\.stripe\.test\//);
+  });
+
+  it("keeps a waiting bank payment on its status page", async () => {
+    const { POST, orders } = await route(OPEN);
+    const a = await (await POST(post(order))).json();
+    await orders.transition(a.orderId, ["checkout"], "payment_pending", "test");
+    const b = await (await POST(post(order))).json();
+    expect(b).toMatchObject({ status: "payment_pending", url: `/success?order=${a.orderId}` });
+    expect(create).toHaveBeenCalledOnce();
   });
 
   it("sends an already paid order to its status page, never to a second payment", async () => {

@@ -41,6 +41,37 @@ export type OrderContent = {
   sceneRefs: string[];
 };
 
+export type OutboxKind = "studio-new-order" | "customer-paid" | "studio-duplicate-payment";
+
+/** Emails owed for this order. Written in the same atomic update as the event that causes them, so none is lost. */
+export type OutboxItem = {
+  kind: OutboxKind;
+  status: "pending" | "sending" | "sent" | "failed";
+  attempts: number;
+  /** While "sending": until when this attempt owns the item (a crashed attempt is retried after it). */
+  leaseUntil: number;
+  lastError: string;
+  sentAt: string;
+};
+
+export type StripeState = {
+  /** The session we send the family to, while Stripe still accepts it. */
+  sessionId: string;
+  sessionUrl: string;
+  expiresAt: number;
+  /** Sessions created so far; the next one uses attempt + 1 in its idempotency key. */
+  attempt: number;
+  /** The next session's attempt number and exact parameters, stored before calling Stripe so a retry repeats them. */
+  pending: { attempt: number; params: string } | null;
+  paymentIntent: string;
+  livemode: boolean | null;
+  /** The session that paid this order, and any other session that also took money (to refund). */
+  paidSession: string;
+  duplicates: string[];
+  /** Sessions whose delayed payment failed: a stale "completed" event for them must not reopen the order. */
+  failedSessions: string[];
+};
+
 export type Order = OrderContent & {
   v: 1;
   id: string;
@@ -54,9 +85,12 @@ export type Order = OrderContent & {
   paidAt: string | null;
   /** Delivery deadline promised at checkout, set when the payment is confirmed. */
   dueAt: string | null;
-  stripe: { sessionId: string; sessionUrl: string; expiresAt: number; attempt: number; paymentIntent: string; livemode: boolean | null };
+  stripe: StripeState;
+  outbox: OutboxItem[];
   history: { at: string; status: OrderStatus; note: string }[];
 };
+
+export const outboxItem = (kind: OutboxKind): OutboxItem => ({ kind, status: "pending", attempts: 0, leaseUntil: 0, lastError: "", sentAt: "" });
 
 const ORDER = (id: string) => `order:${id}`;
 const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;
@@ -117,7 +151,19 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
       updatedAt: at,
       paidAt: null,
       dueAt: null,
-      stripe: { sessionId: "", sessionUrl: "", expiresAt: 0, attempt: 0, paymentIntent: "", livemode: null },
+      stripe: {
+        sessionId: "",
+        sessionUrl: "",
+        expiresAt: 0,
+        attempt: 0,
+        pending: null,
+        paymentIntent: "",
+        livemode: null,
+        paidSession: "",
+        duplicates: [],
+        failedSessions: [],
+      },
+      outbox: [],
       history: [{ at, status: "checkout", note: "order created" }],
     };
     if (await kv().cas(ORDER(id), null, JSON.stringify(order))) return order;

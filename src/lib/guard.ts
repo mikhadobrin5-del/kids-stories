@@ -24,6 +24,7 @@ export const LIMITS = {
   check: 80, // face check of a painted scene (a preview checks 5–6, plus retakes)
   checkout: 30,
   studioLogin: 10, // guesses at the studio key
+  api: 300, // every paid endpoint, checked before the request body is even read
 } as const;
 
 function clientIp(request: Request): string {

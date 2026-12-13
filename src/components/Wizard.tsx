@@ -126,6 +126,16 @@ class JobFailed extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const nowMs = () => Date.now();
 
+/** The id of the draft as saved on this device (another tab may have written it). */
+function savedDraftId(key: string): string {
+  try {
+    const id = JSON.parse(localStorage.getItem(key) ?? "null")?.id;
+    return typeof id === "string" ? id : "";
+  } catch {
+    return "";
+  }
+}
+
 async function decode(file: File): Promise<CanvasImageSource & { width: number; height: number }> {
   try {
     return await createImageBitmap(file);
@@ -243,6 +253,8 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     (patch: Partial<Draft> | ((cur: Draft) => Partial<Draft>)) => {
       const cur = dRef.current;
       const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
+      // A draft gets its id the first time it is saved, so every tab that later opens it shares one order.
+      if (!next.id) next.id = crypto.randomUUID();
       dRef.current = next;
       setD(next);
       try {
@@ -377,6 +389,11 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       if ((x?.v === 2 || x?.v === 3) && Date.now() - x.savedAt < DRAFT_TTL) saved = { ...blank(), ...x };
       // An option that is no longer sold (the pack, while it is off) falls back to the single movie.
       if (saved && !onSale(saved.offer)) saved = { ...saved, offer: "single" };
+      // Drafts saved before ids existed get one now, and keep it (written back at once, before another tab can).
+      if (saved && !saved.id) {
+        saved = { ...saved, id: crypto.randomUUID() };
+        localStorage.setItem(storageKey, JSON.stringify(saved));
+      }
       // v2 drafts had a 4-step form with "The occasion" as step 2.
       if (saved && x.v === 2) saved = { ...saved, v: 3, step: ([1, 2, 2, 3] as const)[Math.min(3, Math.max(0, x.step - 1))] };
     } catch {
@@ -694,7 +711,10 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   async function checkout() {
     setPaying(true);
     setPayError("");
-    if (!dRef.current.id) update({ id: crypto.randomUUID() });
+    // Another tab may have given this draft its id since this one loaded it: use the saved one.
+    const storedId = savedDraftId(storageKey);
+    if (storedId && storedId !== dRef.current.id) update({ id: storedId });
+    if (!dRef.current.id) update({});
     const c = dRef.current;
     try {
       const { url } = await postJson<{ url: string }>("/api/checkout", {

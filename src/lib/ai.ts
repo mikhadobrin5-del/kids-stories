@@ -5,6 +5,16 @@ import { fal } from "@fal-ai/client";
 // Nano Banana 2.1 (Oct 2026): about $0.04 per 1K image, half of Nano Banana 2, and better at keeping a person's identity.
 export const IMAGE_MODEL = process.env.FAL_IMAGE_MODEL || "google/nano-banana-2.1/edit";
 
+// Every fal call carries these: generated files expire after 30 days on fal's side too (our policy deletes
+// previews within 31 days), and tags let fal's usage dashboard show what each kind of call costs.
+// Tags never carry a child's details.
+export function falRun(kind: string, pot: "free" | "studio") {
+  return {
+    storageSettings: { expiresIn: "30d" as const },
+    tags: { kind, pot, env: process.env.VERCEL_ENV ?? "local" },
+  };
+}
+
 let configured = false;
 export function falClient() {
   if (!process.env.FAL_KEY) throw new Error("FAL_KEY is not set");

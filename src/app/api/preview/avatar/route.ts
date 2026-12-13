@@ -1,11 +1,14 @@
-import { IMAGE_MODEL, avatarPrompt, falClient, parseAge, parseLook } from "@/lib/ai";
+import { IMAGE_MODEL, avatarPrompt, falClient, falRun, parseAge, parseLook } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
-import { admit } from "@/lib/guard";
+import { admit, guard } from "@/lib/guard";
 import { readPhotoRefs, toUrl } from "@/lib/storage";
 
 // Step 1 of the preview: turn the photo(s) into the hero portrait. Returns queue job ids to poll.
 // The studio asks for several variants at once (`count`, up to 4, about $0.04 each) to pick the most alike.
 export async function POST(request: Request) {
+  // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
+  const early = guard(request, "api");
+  if (early) return early;
   const body = (await request.json().catch(() => null)) as {
     photoRefs?: unknown;
     photoRef?: unknown;
@@ -43,6 +46,7 @@ export async function POST(request: Request) {
           num_images: 1,
           output_format: "jpeg",
         },
+        ...falRun(count > 1 ? "portrait-variant" : "portrait", count > 1 ? "studio" : "free"),
       }),
     ),
   );

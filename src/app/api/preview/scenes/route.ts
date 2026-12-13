@@ -1,6 +1,6 @@
-import { IMAGE_MODEL, falClient, parseAge, parseLook, posterPrompt, scenePrompt } from "@/lib/ai";
+import { IMAGE_MODEL, falClient, falRun, parseAge, parseLook, posterPrompt, scenePrompt } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
-import { admit } from "@/lib/guard";
+import { admit, guard } from "@/lib/guard";
 import { isRef, readPhotoRefs, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -9,6 +9,9 @@ import { getStory } from "@/lib/stories";
 // `only` repaints just the named scenes (the studio's "Repaint" button), on its own limit.
 // `poster: true` paints the story's vertical poster instead (for the site's story cards).
 export async function POST(request: Request) {
+  // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
+  const early = guard(request, "api");
+  if (early) return early;
   const body = (await request.json().catch(() => null)) as {
     avatarRef?: unknown;
     photoRefs?: unknown;
@@ -48,9 +51,11 @@ export async function POST(request: Request) {
     await ticket.giveBack(); // nothing was sent to fal
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
+  const kind = poster ? "poster" : only ? "repaint" : "scene";
   const paint = (prompt: string, aspect: "3:4" | "21:9") =>
     fal.queue.submit(IMAGE_MODEL, {
       input: { prompt, image_urls: [avatarUrl, ...photoUrls], aspect_ratio: aspect, num_images: 1, output_format: "jpeg" },
+      ...falRun(kind, poster ? "studio" : "free"),
     });
 
   if (poster) {

@@ -20,6 +20,10 @@ export default defineConfig({
       STRIPE_WEBHOOK_SECRET: "",
       RESEND_API_KEY: "",
       B2_KEY_ID: "",
+      KV_REST_API_URL: "",
+      KV_REST_API_TOKEN: "",
+      UPSTASH_REDIS_REST_URL: "",
+      UPSTASH_REDIS_REST_TOKEN: "",
     },
   },
 });

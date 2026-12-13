@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { liveMode, sales } from "@/lib/sales";
 
 const env = (e: Record<string, string>) => e as NodeJS.ProcessEnv;
-const OPEN = { STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x", KV_REST_API_URL: "https://kv.test" };
+const OPEN = { STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x", KV_REST_API_URL: "https://kv.test", KV_REST_API_TOKEN: "t" };
 const support = "help@thatsme.test";
 
 describe("sales gate (tasks 01, 04)", () => {
@@ -15,6 +15,12 @@ describe("sales gate (tasks 01, 04)", () => {
   it("is closed without the shared order store", () => {
     expect(sales(env({ ...OPEN, KV_REST_API_URL: "" }), support)).toEqual({ open: false, reason: "no_store" });
     expect(sales(env({ ...OPEN, KV_REST_API_URL: "", UPSTASH_REDIS_REST_URL: "https://kv.test" }), support)).toEqual({ open: true });
+  });
+  it("is closed with a store URL but no token: orders would silently stay in one server's memory", () => {
+    expect(sales(env({ ...OPEN, KV_REST_API_TOKEN: "" }), support)).toEqual({ open: false, reason: "no_store" });
+    const upstash = { ...OPEN, KV_REST_API_URL: "", KV_REST_API_TOKEN: "", UPSTASH_REDIS_REST_URL: "https://kv.test" };
+    expect(sales(env(upstash), support)).toEqual({ open: false, reason: "no_store" });
+    expect(sales(env({ ...upstash, UPSTASH_REDIS_REST_TOKEN: "t" }), support)).toEqual({ open: true });
   });
   it("is closed without a real support address", () => {
     expect(sales(env(OPEN), null)).toEqual({ open: false, reason: "no_support" });

@@ -1,4 +1,5 @@
 import "server-only";
+import { kvCredentials } from "@/lib/kv";
 import { SUPPORT_EMAIL } from "@/lib/offers";
 
 // Whether the site may take money right now. Ordering opens only when every piece a paying family
@@ -12,7 +13,7 @@ export function sales(env: NodeJS.ProcessEnv = process.env, support: string | nu
   if (env.SALES_PAUSED === "1") return { open: false, reason: "paused" }; // kill switch, e.g. when delivery is behind
   if (!env.STRIPE_SECRET_KEY) return { open: false, reason: "no_payments" };
   if (!env.STRIPE_WEBHOOK_SECRET) return { open: false, reason: "no_webhook" }; // payments could never be confirmed
-  if (!(env.KV_REST_API_URL || env.UPSTASH_REDIS_REST_URL)) return { open: false, reason: "no_store" }; // orders must outlive a server instance
+  if (!kvCredentials(env)) return { open: false, reason: "no_store" }; // orders must outlive a server instance: URL and token
   if (!support) return { open: false, reason: "no_support" };
   return { open: true };
 }

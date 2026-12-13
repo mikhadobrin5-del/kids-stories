@@ -31,7 +31,8 @@ progress (the "draft") lives in the browser's `localStorage`.
 
 ### API (all `POST` unless noted)
 
-Paid endpoints go through `admit()` (`src/lib/guard.ts`): same-origin check, per-IP hourly limit, the studio key for
+Paid endpoints first call `guard(request, "api")` (same-origin, per-IP limit) before reading the body, then go
+through `admit()` (`src/lib/guard.ts`): same-origin check, per-IP hourly limit, the studio key for
 studio tools, then a reservation of the call's estimated cost from today's budget (see "Spend control").
 
 | Path | Does | Budget pot · reserved | Limit (per IP per hour) |
@@ -113,7 +114,7 @@ A studio film is about $3 (6 × $0.42 shots + stills + voice); video is ~85 % of
 | --- | --- | --- |
 | Draft (name, age, email, refs, job ids) | Browser `localStorage` | 7 days, cleared after a paid order |
 | Original photos | B2 `photos/<uuid>.jpg` (private) or fal storage | B2 lifecycle rule; fal upload `expiresIn: 30d` |
-| Generated stills, clips, audio | B2 `previews/<job id>.<ext>` or the fal result URL | B2 lifecycle; fal default (not set) |
+| Generated stills, clips, audio | B2 `previews/<job id>.<ext>` or the fal result URL | B2 lifecycle; fal `expiresIn: 30d` (`falRun`), story music `never` |
 | Order (child's name, age, email, refs, consent, status history) | Upstash Redis `order:<id>` | No expiry yet (retention is task 06) |
 | Draft → order link, processed Stripe events, sent-email markers | Upstash Redis | 90 days / 30 days / 400 days |
 
@@ -135,11 +136,17 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 - **Order store** (`src/lib/orders.ts`): JSON at `order:<id>` in Upstash Redis; ids `ord_<20 hex>`, shown to
   families as `TM-XXXX-XXXX`. Every update is a compare-and-set (`kv.cas`, a Lua script on Redis), retried on
   conflict, so concurrent webhooks or clicks can't overwrite each other.
-- **One order per draft**: the browser sends a random `draftId`; `draft-order:<draftId>:<offer>` is claimed with
-  set-if-absent, so simultaneous clicks or two tabs share one order. An unpaid order takes the latest content.
-- **One open session per order**: an open session (more than 2 minutes left) is reused; otherwise a new one is created
-  with idempotency key `checkout:<order id>:<attempt>`, so concurrent requests get the same session from Stripe.
-  Sessions expire after 30 minutes. Promotion codes are off (amounts must match exactly).
+- **One order per draft**: the draft gets a random id on its first save (legacy drafts on load), and checkout sends
+  it; `draft-order:<draftId>:<offer>` is claimed with set-if-absent, so simultaneous clicks or two tabs share one
+  order. An unpaid order takes the latest content.
+- **One payable session per order** (`openSession` in `src/app/api/checkout/route.ts`):
+  - the stored session is reused until Stripe's own expiry (default 24 h; no `expires_at` is sent);
+  - before a replacement, the old session is expired at Stripe; if it turns out `complete`, the family gets the
+    status page ("confirming") instead of a second payment;
+  - the next attempt number and the exact session parameters are stored on the order (`stripe.pending`) before Stripe
+    is called, with idempotency key `checkout:<order id>:<attempt>`. A retry after a lost response or a second tab
+    sends the same key and the same parameters, so Stripe returns the same session. A 4xx retires the attempt.
+  - Promotion codes are off (amounts must match exactly).
 - **Stripe sees no child data**: metadata is `order_id`, `offer`, `brand`; the product name is the story title.
   The child's name, photos and scenes stay in our store. The parent's email goes to Stripe for the receipt.
 - **Webhook**: signature on the raw body; events from the other mode (live vs Sandbox, from the key prefix) are
@@ -151,12 +158,16 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 | `checkout.session.completed`, `payment_status=paid` | checkout, payment_pending, payment_failed | paid (+ `paidAt`, `dueAt` = +48 h) |
 | `checkout.session.completed`, unpaid | checkout, payment_failed | payment_pending |
 | `checkout.session.async_payment_succeeded` | checkout, payment_pending, payment_failed | paid |
-| `checkout.session.async_payment_failed` | checkout, payment_pending | payment_failed |
+| `checkout.session.async_payment_failed` | checkout, payment_pending | payment_failed (session added to `failedSessions`; its late `completed` is ignored) |
 | `checkout.session.expired` | checkout | checkout (the stored session is forgotten) |
 
-  Only the request whose compare-and-set moved the order to `paid` runs `notifyPaid` (`src/lib/fulfil.ts`), after the
-  response (`after()`). Each email is also claimed with `email:<order>:<kind>` set-if-absent. Emails need
-  `RESEND_API_KEY` + `EMAIL_FROM`; Preview deployments without them send nothing.
+  A paid event for another session of an already paid order is a **duplicate payment**: it is recorded in
+  `stripe.duplicates`, the history says DUPLICATE and the studio gets an email to refund it.
+- **Emails (outbox)**: the transition to `paid` writes the owed emails into the order itself (`outbox`), in the same
+  compare-and-set. `flushOutbox` (`src/lib/fulfil.ts`) runs after the webhook response and whenever the status page
+  sees an owed email: it leases each item for 60 s, sends with Resend idempotency key `<order>:<kind>`, checks the
+  returned `error`, and puts a failed item back (up to 8 attempts, then `failed` for a person to look at).
+  Emails need `RESEND_API_KEY` + `EMAIL_FROM`; Preview deployments without them send nothing and keep the items owed.
 - **Statuses after payment** (queued → rendering → review → ready → delivered, refunded, cancelled) are defined;
   the production queue that moves them is task 05.
 - **Consent**: the photo-permission wording has a version (`src/lib/consent.ts`); checkout requires the current one
@@ -180,6 +191,6 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 
 ## Tests
 
-`npm test` runs Vitest on `tests/**/*.test.ts` with every key blanked (`vitest.config.ts`), so no test can reach a
+`npm test` runs Vitest on `tests/**/*.test.ts` with every key and store address blanked (`vitest.config.mts`), so no test can reach a
 paid provider. `server-only` is stubbed. Route handlers are tested by calling their exported `GET`/`POST` with a
 `Request`.

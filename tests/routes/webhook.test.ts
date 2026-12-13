@@ -3,8 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Kv, MemoryKv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, getOrder, orderForDraft } from "@/lib/orders";
 
-const { notifyPaid } = vi.hoisted(() => ({ notifyPaid: vi.fn(async () => undefined) }));
-vi.mock("@/lib/fulfil", () => ({ notifyPaid }));
+const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 0) }));
+vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
 
 import { POST } from "@/app/api/stripe/webhook/route";
 
@@ -62,10 +62,12 @@ afterEach(() => {
   setKvForTests(null);
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
-  notifyPaid.mockClear();
+  flushOutbox.mockClear();
 });
 
 const status = async () => (await getOrder(orderId))?.status;
+/** Emails the order owes: they are written with the "paid" change itself. */
+const owed = async () => (await getOrder(orderId))?.outbox.map((x) => x.kind) ?? [];
 const flush = () => new Promise((r) => setTimeout(r, 0));
 
 describe("Stripe webhook (task 04, Q05)", () => {
@@ -75,15 +77,16 @@ describe("Stripe webhook (task 04, Q05)", () => {
     expect(await status()).toBe("checkout");
   });
 
-  it("pays the order once, sets the deadline and notifies once", async () => {
+  it("pays the order once, sets the deadline and owes the two emails, then sends them after the response", async () => {
     const r = await send(event("checkout.session.completed", session()));
     expect(r.status).toBe(200);
     await flush();
     const o = await getOrder(orderId);
     expect(o?.status).toBe("paid");
-    expect(o?.stripe.paymentIntent).toBe("pi_1");
+    expect(o?.stripe).toMatchObject({ paymentIntent: "pi_1", paidSession: "cs_test_1" });
     expect(Date.parse(o!.dueAt!) - Date.parse(o!.paidAt!)).toBe(48 * 3600_000);
-    expect(notifyPaid).toHaveBeenCalledOnce();
+    expect(await owed()).toEqual(["studio-new-order", "customer-paid"]);
+    expect(flushOutbox).toHaveBeenCalledWith(orderId);
   });
 
   it("a repeated event is a no-op", async () => {
@@ -91,28 +94,25 @@ describe("Stripe webhook (task 04, Q05)", () => {
     await send(e);
     const again = await send(e);
     expect(await again.json()).toMatchObject({ duplicate: true });
-    await flush();
-    expect(notifyPaid).toHaveBeenCalledOnce();
+    expect(await owed()).toEqual(["studio-new-order", "customer-paid"]);
   });
 
   it("two different events for the same payment pay it once (dedupe by order, not only by event)", async () => {
     await send(event("checkout.session.completed", session()));
     await send(event("checkout.session.async_payment_succeeded", session()));
-    await flush();
-    expect(notifyPaid).toHaveBeenCalledOnce();
+    expect(await owed()).toEqual(["studio-new-order", "customer-paid"]);
     expect((await getOrder(orderId))?.history.filter((h) => h.status === "paid")).toHaveLength(1);
   });
 
   it("simultaneous deliveries of the same payment pay it once", async () => {
     await Promise.all([1, 2, 3, 4].map(() => send(event("checkout.session.completed", session()))));
-    await flush();
-    expect(notifyPaid).toHaveBeenCalledOnce();
+    expect(await owed()).toEqual(["studio-new-order", "customer-paid"]);
   });
 
   it("an unpaid completed session waits for the bank, then succeeds", async () => {
     await send(event("checkout.session.completed", session({ payment_status: "unpaid" })));
     expect(await status()).toBe("payment_pending");
-    expect(notifyPaid).not.toHaveBeenCalled();
+    expect(await owed()).toEqual([]);
     await send(event("checkout.session.async_payment_succeeded", session({ payment_status: "paid" })));
     expect(await status()).toBe("paid");
   });
@@ -121,8 +121,27 @@ describe("Stripe webhook (task 04, Q05)", () => {
     await send(event("checkout.session.completed", session({ payment_status: "unpaid" })));
     await send(event("checkout.session.async_payment_failed", session({ payment_status: "unpaid" })));
     expect(await status()).toBe("payment_failed");
-    await flush();
-    expect(notifyPaid).not.toHaveBeenCalled();
+    expect(await owed()).toEqual([]);
+  });
+
+  it("failure first, then the older 'completed, unpaid' event: stays failed so the family can pay again (Codex review, stage 2)", async () => {
+    await send(event("checkout.session.async_payment_failed", session({ payment_status: "unpaid" })));
+    await send(event("checkout.session.completed", session({ payment_status: "unpaid" })));
+    expect(await status()).toBe("payment_failed");
+    // A new session for the same order can still become pending.
+    await send(event("checkout.session.completed", session({ id: "cs_test_2", payment_status: "unpaid" })));
+    expect(await status()).toBe("payment_pending");
+  });
+
+  it("a second session that also took money is flagged for a refund, once (Codex review, stage 2)", async () => {
+    await send(event("checkout.session.completed", session()));
+    await send(event("checkout.session.completed", session({ id: "cs_test_other" })));
+    await send(event("checkout.session.async_payment_succeeded", session({ id: "cs_test_other" })));
+    const o = await getOrder(orderId);
+    expect(o?.stripe.paidSession).toBe("cs_test_1");
+    expect(o?.stripe.duplicates).toEqual(["cs_test_other"]);
+    expect(await owed()).toEqual(["studio-new-order", "customer-paid", "studio-duplicate-payment"]);
+    expect(o?.history.filter((h) => h.note.startsWith("DUPLICATE"))).toHaveLength(1);
   });
 
   it("out of order: success first, then the older 'completed, unpaid' event, stays paid", async () => {

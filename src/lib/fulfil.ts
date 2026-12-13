@@ -1,26 +1,34 @@
 import "server-only";
 import { Resend } from "resend";
-import { kv } from "@/lib/kv";
 import { BRAND, MOVIE, OFFERS, SUPPORT_EMAIL, usd } from "@/lib/offers";
-import { type Order, orderNumber } from "@/lib/orders";
+import { type Order, type OutboxItem, type OutboxKind, getOrder, orderNumber, updateOrder } from "@/lib/orders";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
-// What happens once an order is paid. Called exactly once per order (by the webhook request that moved it to
-// "paid"); each email is additionally claimed with set-if-absent, so a retry can never send it twice.
-// Emails go out only when Resend is configured (never on Preview deployments without RESEND_API_KEY).
+// Order emails go through the order's outbox. The event that makes an email due (payment confirmed) adds it in the
+// same atomic update, so it can't be lost; flushOutbox() then sends whatever is due. It is safe to call any number of
+// times from anywhere (the webhook after its response, the order status page, the team's tools):
+// - an item is leased before sending, so two flushes don't send it twice;
+// - Resend gets an idempotency key per order and kind, so a retry after a lost answer doesn't send it twice either;
+// - a failed send goes back to "pending" with the error and is retried by the next flush (up to MAX_ATTEMPTS).
+// Without RESEND_API_KEY + EMAIL_FROM nothing is sent and items stay pending (Preview deployments, tests).
 
 const WEEK = 7 * 24 * 3600;
+const LEASE_MS = 60_000;
+export const MAX_ATTEMPTS = 8;
 
 const dueText = (iso: string | null) =>
   iso
     ? new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC", timeZoneName: "short" }).format(new Date(iso))
     : `within ${MOVIE.deliveryHours} hours`;
 
-export function paidEmail(order: Order, site: string): { subject: string; text: string } {
+type Mail = { to: string; subject: string; text: string };
+
+export function paidEmail(order: Order, site: string): Mail {
   const story = getStory(order.story);
   const num = orderNumber(order.id);
   return {
+    to: order.email,
     subject: `Payment received · ${num}`,
     text:
       `Thank you! We received your payment.\n\n` +
@@ -37,7 +45,7 @@ export function paidEmail(order: Order, site: string): { subject: string; text: 
 }
 
 /** The studio's work order: every photo and painted scene, as links valid for 7 days. */
-export async function studioEmail(order: Order): Promise<{ subject: string; text: string }> {
+export async function studioEmail(order: Order): Promise<Mail> {
   const story = getStory(order.story);
   const link = async (label: string, ref: string) => `${label}: ${await toUrl(ref, WEEK).catch(() => ref)}`;
   const lines = [
@@ -54,27 +62,64 @@ export async function studioEmail(order: Order): Promise<{ subject: string; text
       ...order.sceneRefs.map((r, i) => link(`Scene ${i + 1}`, r)),
     ])),
   ];
-  return { subject: `New order ${orderNumber(order.id)}: ${story?.title ?? order.story}`, text: lines.join("\n") };
+  return { to: process.env.ORDERS_EMAIL ?? "", subject: `New order ${orderNumber(order.id)}: ${story?.title ?? order.story}`, text: lines.join("\n") };
 }
 
-async function sendOnce(order: Order, kind: string, to: string, mail: { subject: string; text: string }) {
-  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM || !to) return;
-  if (!(await kv().set(`email:${order.id}:${kind}`, new Date().toISOString(), { onlyIfAbsent: true, ttlSeconds: 400 * 24 * 3600 }))) return;
-  await new Resend(process.env.RESEND_API_KEY).emails.send({
-    from: process.env.EMAIL_FROM,
-    to,
-    subject: mail.subject,
-    text: mail.text,
-    ...(SUPPORT_EMAIL ? { replyTo: SUPPORT_EMAIL } : {}),
-  });
+function duplicateEmail(order: Order): Mail {
+  return {
+    to: process.env.ORDERS_EMAIL ?? "",
+    subject: `ACTION: duplicate payment on ${orderNumber(order.id)}`,
+    text:
+      `Order ${orderNumber(order.id)} (${order.id}) was paid by session ${order.stripe.paidSession}, ` +
+      `and these sessions also took money: ${order.stripe.duplicates.join(", ")}.\nRefund the duplicates in Stripe.`,
+  };
 }
 
-export async function notifyPaid(order: Order) {
-  // Our own log: the order id and story only, no child's details.
-  console.log(`order paid ${order.id} story=${order.story} offer=${order.offer} due=${order.dueAt}`);
-  const site = process.env.NEXT_PUBLIC_SITE_URL || "";
-  await Promise.all([
-    sendOnce(order, "studio-new-order", process.env.ORDERS_EMAIL ?? "", await studioEmail(order)),
-    sendOnce(order, "customer-paid", order.email, paidEmail(order, site)),
-  ]);
+async function compose(order: Order, kind: OutboxKind): Promise<Mail> {
+  if (kind === "customer-paid") return paidEmail(order, process.env.NEXT_PUBLIC_SITE_URL || "");
+  if (kind === "studio-duplicate-payment") return duplicateEmail(order);
+  return studioEmail(order);
+}
+
+const due = (item: OutboxItem, now: number) => item.status === "pending" || (item.status === "sending" && item.leaseUntil < now);
+
+/** Sends every email this order owes. Returns how many were sent by this call. */
+export async function flushOutbox(orderId: string): Promise<number> {
+  if (!process.env.RESEND_API_KEY || !process.env.EMAIL_FROM) return 0;
+  const order = await getOrder(orderId);
+  if (!order) return 0;
+  let sent = 0;
+  for (const { kind } of order.outbox) {
+    // Lease the item: only one flush sends it.
+    const now = Date.now();
+    const leased = await updateOrder(orderId, (o) => {
+      const item = o.outbox.find((x) => x.kind === kind);
+      if (!item || !due(item, now)) return null;
+      Object.assign(item, { status: "sending", leaseUntil: now + LEASE_MS, attempts: item.attempts + 1 });
+      return o;
+    });
+    if (!leased?.changed) continue;
+    const mail = await compose(leased.order, kind);
+    let error = "";
+    if (!mail.to) error = "no recipient configured";
+    else {
+      const r = await new Resend(process.env.RESEND_API_KEY)
+        .emails.send(
+          { from: process.env.EMAIL_FROM, to: mail.to, subject: mail.subject, text: mail.text, ...(SUPPORT_EMAIL ? { replyTo: SUPPORT_EMAIL } : {}) },
+          { idempotencyKey: `${orderId}:${kind}` },
+        )
+        .catch((e: unknown) => ({ data: null, error: { message: e instanceof Error ? e.message : String(e) } }));
+      if (r.error) error = r.error.message || "send failed";
+    }
+    await updateOrder(orderId, (o) => {
+      const item = o.outbox.find((x) => x.kind === kind);
+      if (!item || item.status !== "sending") return null;
+      if (error) Object.assign(item, { status: item.attempts >= MAX_ATTEMPTS ? "failed" : "pending", leaseUntil: 0, lastError: error });
+      else Object.assign(item, { status: "sent", leaseUntil: 0, lastError: "", sentAt: new Date().toISOString() });
+      return o;
+    });
+    if (error) console.error(`order ${orderId}: email ${kind} failed (attempt ${leased.order.outbox.find((x) => x.kind === kind)?.attempts})`, error);
+    else sent++;
+  }
+  return sent;
 }

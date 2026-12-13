@@ -3,16 +3,18 @@ import { MemoryKv, setKvForTests } from "@/lib/kv";
 import { getStory } from "@/lib/stories";
 
 // A fake fal queue: each submit answers from a script (ok, an HTTP error = refused, or a network error = unknown).
-const { script, submit } = vi.hoisted(() => {
+const { script, submit, calls } = vi.hoisted(() => {
   const script: ("ok" | "http" | "net")[] = [];
+  const calls: unknown[][] = [];
   let n = 0;
-  const submit = async () => {
+  const submit = async (...args: unknown[]) => {
+    calls.push(args);
     const next = script.shift() ?? "ok";
     if (next === "http") throw Object.assign(new Error("Internal Server Error"), { status: 500 });
     if (next === "net") throw new Error("fetch failed");
     return { request_id: `req-${++n}` };
   };
-  return { script, submit };
+  return { script, submit, calls };
 });
 vi.mock("@/lib/ai", async (orig) => ({ ...(await orig<typeof import("@/lib/ai")>()), falClient: () => ({ queue: { submit } }) }));
 
@@ -34,6 +36,7 @@ const n = getStory("dino-valley")!.scenes.length;
 beforeEach(() => {
   setKvForTests(new MemoryKv());
   script.length = 0;
+  calls.length = 0;
   vi.spyOn(console, "error").mockImplementation(() => undefined);
 });
 afterEach(() => {
@@ -68,5 +71,16 @@ describe("partial batch failures keep paying for accepted jobs (Codex review, st
     expect(r.status).toBe(200);
     expect((await r.json()).requestIds).toHaveLength(3);
     expect(await spentToday("studio")).toBe(12);
+  });
+});
+
+describe("fal call options (task 06)", () => {
+  it("every generated file expires on fal after 30 days, and tags carry no child data", async () => {
+    await scenes(post("/api/preview/scenes", { ...preview, childName: "Zorbalina" }));
+    expect(calls.length).toBe(n);
+    for (const [, opts] of calls) {
+      expect(opts).toMatchObject({ storageSettings: { expiresIn: "30d" }, tags: { kind: "scene", pot: "free" } });
+      expect(JSON.stringify((opts as { tags: object }).tags)).not.toContain("Zorbalina");
+    }
   });
 });

@@ -1,12 +1,15 @@
-import { VIDEO_MODEL, clipPrompt, falClient, parseAge, parseLook } from "@/lib/ai";
+import { VIDEO_MODEL, clipPrompt, falClient, falRun, parseAge, parseLook } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
-import { admit } from "@/lib/guard";
+import { admit, guard } from "@/lib/guard";
 import { isRef, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
 // Animates one preview frame into a moving clip: a 5-second teaser, or a 10-second shot
 // (`long: true`) for the studio cut of the whole movie, which has its own, separate limit.
 export async function POST(request: Request) {
+  // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
+  const early = guard(request, "api");
+  if (early) return early;
   const body = (await request.json().catch(() => null)) as {
     imageRef?: unknown;
     story?: unknown;
@@ -37,6 +40,7 @@ export async function POST(request: Request) {
   const { each, failed } = await ticket.settle(long ? COST_CENTS.clip10 : COST_CENTS.clip5, [
     fal.queue.submit(VIDEO_MODEL, {
       input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look), parseAge(body?.age)), image_url: imageUrl, duration: long ? "10" : "5" },
+      ...falRun(long ? "shot-10s" : "teaser-5s", long ? "studio" : "free"),
     }),
   ]);
   if (!each[0]) {

@@ -1,8 +1,9 @@
 import { z } from "zod";
 import { CONSENT_VERSION } from "@/lib/consent";
 import { guard } from "@/lib/guard";
-import { BRAND, MOVIE, OFFERS, onSale } from "@/lib/offers";
-import { DRAFT_ID, PAID, orderForDraft, orderNumber, updateOrder } from "@/lib/orders";
+import type Stripe from "stripe";
+import { BRAND, MOVIE, onSale } from "@/lib/offers";
+import { DRAFT_ID, type Order, PAID, getOrder, orderForDraft, orderNumber, updateOrder } from "@/lib/orders";
 import { CLOSED_NOTE, sales } from "@/lib/sales";
 import { isRef } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
@@ -26,13 +27,112 @@ const Order = z.object({
   sceneRefs: z.array(ref).min(1).max(8),
 });
 
-/** A Checkout Session we can still send the family to (Stripe lets it live at least 30 minutes; keep a margin). */
-const stillOpen = (expiresAt: number, now: number) => expiresAt * 1000 - now > 2 * 60_000;
+type SessionParams = Stripe.Checkout.SessionCreateParams;
 
-// Starts (or resumes) payment for one order.
-// - The order is created here, in our store, before Stripe is involved; Stripe gets only its id and the price.
-// - Repeated clicks, two tabs or a back button reuse the same order and the same open Checkout Session.
-// - Closed sales never reach Stripe.
+/** The exact parameters of one Checkout Session. Built once per attempt and stored, so a retry repeats them. */
+function sessionParams(order: Order, base: string): SessionParams {
+  const story = getStory(order.story);
+  return {
+    mode: "payment",
+    customer_email: order.email,
+    client_reference_id: order.id,
+    line_items: [
+      {
+        quantity: 1,
+        price_data: {
+          currency: order.currency,
+          unit_amount: order.amountCents,
+          product_data: {
+            name: `${story?.title ?? "Your story"}: personalized movie`,
+            description: `${MOVIE.length}, ${MOVIE.scenes.toLowerCase()}, narrated, with music. ${MOVIE.format}. Delivered within ${MOVIE.deliveryHours} hours. Order ${orderNumber(order.id)}.`,
+          },
+        },
+      },
+    ],
+    metadata: { order_id: order.id, offer: order.offer, brand: BRAND },
+    payment_intent_data: { metadata: { order_id: order.id } },
+    // No expires_at: a time-based parameter would differ on a retry and break the idempotency key. Stripe's default
+    // lifetime (24 h) applies, and an old session is expired explicitly before a new one is made.
+    success_url: `${base}/success?session_id={CHECKOUT_SESSION_ID}`,
+    cancel_url: `${base}/create/${order.story}?cancelled=1`,
+  };
+}
+
+type Reply = { orderId: string; status: string; url: string };
+const statusPage = (o: Order, status: string = o.status): Reply => ({ orderId: o.id, status, url: `/success?order=${o.id}` });
+
+/**
+ * The open Checkout Session for an unpaid order: the stored one while Stripe still accepts it, otherwise a new one.
+ * - An old session is expired at Stripe before a replacement exists, so two sessions can never both take money.
+ *   If Stripe says the old one completed, the payment is on its way: we show the status page instead.
+ * - The next attempt's number and parameters are stored first; every request for that attempt (a retry after a lost
+ *   response, a second tab) sends the same idempotency key with the same parameters, so Stripe returns one session.
+ */
+async function openSession(order: Order, base: string): Promise<Reply> {
+  for (let round = 0; round < 3; round++) {
+    const now = Date.now();
+    const cur = (await getOrder(order.id)) ?? order;
+    if (PAID.has(cur.status) || cur.status === "payment_pending") return statusPage(cur);
+    if (cur.stripe.sessionUrl && cur.stripe.expiresAt * 1000 > now) return { orderId: cur.id, status: cur.status, url: cur.stripe.sessionUrl };
+
+    if (cur.stripe.sessionId) {
+      const old = await stripe().checkout.sessions.retrieve(cur.stripe.sessionId);
+      if (old.status === "complete") return statusPage(cur, "confirming");
+      if (old.status === "open") {
+        const closed = await stripe()
+          .checkout.sessions.expire(old.id)
+          .catch(async () => stripe().checkout.sessions.retrieve(old.id));
+        if (closed.status === "complete") return statusPage(cur, "confirming");
+      }
+      await updateOrder(cur.id, (o) => (o.stripe.sessionId === old.id ? { ...o, stripe: { ...o.stripe, sessionId: "", sessionUrl: "", expiresAt: 0 } } : null));
+    }
+
+    // Claim the next attempt (or join the one another request already claimed).
+    const claimed = await updateOrder(cur.id, (o) =>
+      o.stripe.pending || o.stripe.sessionId
+        ? null
+        : { ...o, stripe: { ...o.stripe, pending: { attempt: o.stripe.attempt + 1, params: JSON.stringify(sessionParams(o, base)) } } },
+    );
+    const pending = claimed?.order.stripe.pending;
+    if (!pending) continue; // someone stored a session meanwhile: start over and reuse it
+
+    let session: Stripe.Checkout.Session;
+    try {
+      session = await stripe().checkout.sessions.create(JSON.parse(pending.params) as SessionParams, {
+        idempotencyKey: `checkout:${cur.id}:${pending.attempt}`,
+      });
+    } catch (e) {
+      // Stripe remembers a 4xx answer for this key, so repeating it can't help: retire the attempt.
+      // (Network errors and 5xx keep the attempt, so the retry repeats it and can't create a second session.)
+      const code = (e as { statusCode?: number }).statusCode ?? 0;
+      if (code >= 400 && code < 500) {
+        await updateOrder(cur.id, (o) =>
+          o.stripe.pending?.attempt === pending.attempt ? { ...o, stripe: { ...o.stripe, attempt: pending.attempt, pending: null } } : null,
+        );
+      }
+      throw e;
+    }
+    const usable = session.status === "open" && session.expires_at * 1000 > Date.now() && !!session.url;
+    const saved = await updateOrder(cur.id, (o) =>
+      o.stripe.pending?.attempt !== pending.attempt
+        ? null
+        : {
+            ...o,
+            stripe: {
+              ...o.stripe,
+              attempt: pending.attempt,
+              pending: null,
+              ...(usable ? { sessionId: session.id, sessionUrl: session.url ?? "", expiresAt: session.expires_at } : {}),
+            },
+          },
+    );
+    if (usable) return { orderId: cur.id, status: saved?.order.status ?? cur.status, url: session.url ?? "" };
+    if (session.status === "complete") return statusPage(cur, "confirming");
+    // The key belonged to a session that has since expired (a very late retry): the next round makes a new attempt.
+  }
+  throw new Error(`order ${order.id}: could not open a checkout session`);
+}
+
 export async function POST(request: Request) {
   const refused = guard(request, "checkout");
   if (refused) return refused;
@@ -68,52 +168,7 @@ export async function POST(request: Request) {
       },
       CONSENT_VERSION,
     );
-    if (PAID.has(order.status) || order.status === "payment_pending") {
-      return Response.json({ orderId: order.id, status: order.status, url: `/success?order=${order.id}` });
-    }
-
-    const now = Date.now();
-    if (order.stripe.sessionUrl && stillOpen(order.stripe.expiresAt, now)) {
-      return Response.json({ orderId: order.id, status: order.status, url: order.stripe.sessionUrl });
-    }
-
-    // A new session for this order. Concurrent requests use the same attempt number, so Stripe's idempotency key
-    // hands them the same session instead of a second one.
-    const attempt = order.stripe.attempt + 1;
-    const offer = OFFERS[order.offer];
-    const base = siteUrl(request);
-    const session = await stripe().checkout.sessions.create(
-      {
-        mode: "payment",
-        customer_email: order.email,
-        client_reference_id: order.id,
-        line_items: [
-          {
-            quantity: 1,
-            price_data: {
-              currency: order.currency,
-              unit_amount: order.amountCents,
-              product_data: {
-                name: `${story.title}: personalized movie`,
-                description: `${MOVIE.length}, ${MOVIE.scenes.toLowerCase()}, narrated, with music. ${MOVIE.format}. Delivered within ${MOVIE.deliveryHours} hours. Order ${orderNumber(order.id)}.`,
-              },
-            },
-          },
-        ],
-        metadata: { order_id: order.id, offer: offer.key, brand: BRAND },
-        payment_intent_data: { metadata: { order_id: order.id } },
-        expires_at: Math.floor(now / 1000) + 30 * 60,
-        success_url: `${base}/success?session_id={CHECKOUT_SESSION_ID}`,
-        cancel_url: `${base}/create/${story.slug}?cancelled=1`,
-      },
-      { idempotencyKey: `checkout:${order.id}:${attempt}` },
-    );
-    await updateOrder(order.id, (cur) =>
-      cur.stripe.attempt >= attempt && cur.stripe.sessionId === session.id
-        ? null
-        : { ...cur, stripe: { ...cur.stripe, sessionId: session.id, sessionUrl: session.url ?? "", expiresAt: session.expires_at, attempt } },
-    );
-    return Response.json({ orderId: order.id, status: order.status, url: session.url });
+    return Response.json(await openSession(order, siteUrl(request)));
   } catch (e) {
     console.error("checkout failed", e);
     return Response.json({ error: "Checkout is unavailable right now. Please try again." }, { status: 502 });

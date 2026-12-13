@@ -1,8 +1,8 @@
 import { after } from "next/server";
 import type Stripe from "stripe";
-import { notifyPaid } from "@/lib/fulfil";
+import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
-import { type Order, dueFrom, getOrder, transition } from "@/lib/orders";
+import { type Order, PAID, dueFrom, getOrder, outboxItem, transition, updateOrder } from "@/lib/orders";
 import { liveMode } from "@/lib/sales";
 import { stripe } from "@/lib/stripe";
 
@@ -92,28 +92,56 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
     return ok({ order: order.id, ignored: `mismatch: ${mismatch}` });
   }
 
+  const note = (o: Order, status: Order["status"], text: string) => [...o.history, { at: at.toISOString(), status, note: text }];
+
   if (type === "checkout.session.async_payment_failed") {
-    const r = await transition(order.id, ["checkout", "payment_pending"], "payment_failed", `payment failed (${s.id})`, stripeInfo);
-    return ok({ order: order.id, failed: r.moved });
+    // Remember the failed session (always), so its older "completed, unpaid" event can't reopen the order later.
+    const r = await updateOrder(order.id, (o) => {
+      const known = o.stripe.failedSessions.includes(s.id);
+      const move = o.status === "checkout" || o.status === "payment_pending";
+      if (known && !move) return null;
+      const stripeState = { ...stripeInfo(o).stripe, failedSessions: known ? o.stripe.failedSessions : [...o.stripe.failedSessions, s.id] };
+      return move
+        ? { ...o, stripe: stripeState, status: "payment_failed", history: note(o, "payment_failed", `payment failed (${s.id})`) }
+        : { ...o, stripe: stripeState };
+    });
+    return ok({ order: order.id, failed: r?.order.status === "payment_failed" });
   }
 
   const paid = s.payment_status === "paid" || type === "checkout.session.async_payment_succeeded";
   if (!paid) {
-    // Completed, but the money hasn't arrived (e.g. a bank debit). Wait for async_payment_succeeded.
-    const r = await transition(order.id, ["checkout", "payment_failed"], "payment_pending", `awaiting payment (${s.id})`, stripeInfo);
-    return ok({ order: order.id, pending: r.moved });
+    // Completed, but the money hasn't arrived (e.g. a bank debit): wait for async_payment_succeeded.
+    // A stale event of a session whose payment already failed is ignored.
+    const r = await updateOrder(order.id, (o) =>
+      o.stripe.failedSessions.includes(s.id) || !(o.status === "checkout" || o.status === "payment_failed")
+        ? null
+        : { ...o, ...stripeInfo(o), status: "payment_pending", history: note(o, "payment_pending", `awaiting payment (${s.id})`) },
+    );
+    return ok({ order: order.id, pending: !!r?.changed });
   }
 
+  // Paid. The order and the emails it now owes are written in one atomic step.
   const r = await transition(order.id, ["checkout", "payment_pending", "payment_failed"], "paid", `paid (${s.id})`, (o) => ({
-    ...stripeInfo(o),
+    stripe: { ...stripeInfo(o).stripe, paidSession: s.id },
     paidAt: at.toISOString(),
     dueAt: dueFrom(at),
+    outbox: [...o.outbox, outboxItem("studio-new-order"), outboxItem("customer-paid")],
   }));
-  // Only the request that actually moved the order to "paid" notifies anyone.
-  if (r.moved && r.order) {
-    const paidOrder = r.order;
-    runAfterResponse(() => notifyPaid(paidOrder));
+  if (!r.moved) {
+    // Already paid. If this is a different session, the family paid twice (e.g. two open tabs): flag it for a refund.
+    const dup = await updateOrder(order.id, (o) =>
+      PAID.has(o.status) && o.stripe.paidSession && o.stripe.paidSession !== s.id && !o.stripe.duplicates.includes(s.id)
+        ? {
+            ...o,
+            stripe: { ...o.stripe, duplicates: [...o.stripe.duplicates, s.id] },
+            outbox: o.outbox.some((x) => x.kind === "studio-duplicate-payment") ? o.outbox : [...o.outbox, outboxItem("studio-duplicate-payment")],
+            history: [...o.history, { at: at.toISOString(), status: o.status, note: `DUPLICATE payment by ${s.id}: refund it` }],
+          }
+        : null,
+    );
+    if (dup?.changed) console.error(`order ${order.id}: duplicate payment by session ${s.id}`);
   }
+  runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
   return ok({ order: order.id, paid: r.moved });
 }
 

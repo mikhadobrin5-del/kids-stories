@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { MemoryKv, RestKv } from "@/lib/kv";
+import { MemoryKv, RestKv, kvCredentials } from "@/lib/kv";
 
 describe("MemoryKv", () => {
   it("counts, expires and sets only if absent", async () => {
@@ -43,5 +43,15 @@ describe("RestKv", () => {
     await expect(kv.get("k")).rejects.toThrow("WRONGTYPE");
     const down = new RestKv("https://kv.test", "tok", (async () => new Response("", { status: 500 })) as unknown as typeof fetch);
     await expect(down.get("k")).rejects.toThrow("kv 500");
+  });
+});
+
+describe("kvCredentials", () => {
+  const env = (e: Record<string, string>) => e as NodeJS.ProcessEnv;
+  it("needs both the URL and the token, from either naming scheme", () => {
+    expect(kvCredentials(env({}))).toBeNull();
+    expect(kvCredentials(env({ KV_REST_API_URL: "https://kv.test" }))).toBeNull();
+    expect(kvCredentials(env({ KV_REST_API_URL: "https://kv.test", KV_REST_API_TOKEN: "t" }))).toEqual({ url: "https://kv.test", token: "t" });
+    expect(kvCredentials(env({ UPSTASH_REDIS_REST_URL: "https://u.test", UPSTASH_REDIS_REST_TOKEN: "u" }))).toEqual({ url: "https://u.test", token: "u" });
   });
 });
