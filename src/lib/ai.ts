@@ -81,6 +81,10 @@ export function scenePrompt(scene: string, outfit: string, look: Look, photos: n
     `Render one wide cinematic frame from their movie: ${scene}. ` +
     `In this movie the hero always wears ${outfit}. Do not reuse the clothes from the portrait or the photos. ` +
     "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
+    // Parent ratings (Dec 2026): frames with a calm face toward the camera were recognised; big grins, raised arms,
+    // turned heads and coloured light on the face were not.
+    "Frame the hero in a medium shot (waist or knees up), face sharp, fully visible and in soft natural light: nothing covers, shadows or tints the face. " +
+    "Calm, natural expression; if the scene is joyful, show it with the world around the hero, not with a big open-mouthed grin. " +
     `${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
 }
