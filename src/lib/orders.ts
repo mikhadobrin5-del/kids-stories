@@ -199,10 +199,16 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
     }
     // It exists (a second click, or an earlier visit): an unpaid order takes the latest content.
     const r = await updateOrder(id, (o) =>
-      o.status === "checkout" || o.status === "payment_failed"
+      // Never write the family's content back into an order whose data was erased (an erase may run concurrently).
+      !o.erasedAt && (o.status === "checkout" || o.status === "payment_failed")
         ? { ...o, ...content, amountCents: OFFERS[content.offer].priceCents, consent: { version: consentVersion, at } }
         : null,
     );
+    if (r?.order.erasedAt) {
+      // The link still pointed at an erased order: drop it, so the next click starts a new order.
+      await kv().del(link);
+      throw new Error(`order ${id} was erased; the next click starts a new order`);
+    }
     if (r) {
       // Every click re-checks the list, so an order whose first indexing failed is listed again.
       await addToIndex("all", id).catch((e) => console.error("order index", e));

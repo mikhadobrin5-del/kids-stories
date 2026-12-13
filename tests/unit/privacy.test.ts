@@ -205,6 +205,44 @@ describe("erasing an order (task 06)", () => {
     expect((await getOrder(id))!.erasedAt).toBeTruthy();
   });
 
+  it("an erase that lands while production starts or a checkout click is saving is never undone (Codex review, stage 3 round 3)", async () => {
+    // Runs the erase just before the next write to the order, i.e. after the writer read the order.
+    const base = kv();
+    let before: (() => Promise<unknown>) | null = null;
+    setKvForTests({
+      shared: false,
+      get: (k) => base.get(k),
+      set: (k, v, o) => base.set(k, v, o),
+      del: (k) => base.del(k),
+      incrBy: (k, by, t) => base.incrBy(k, by, t),
+      cas: async (k, e, n) => {
+        const hook = k.startsWith("order:") ? before : null;
+        if (hook) {
+          before = null;
+          await hook();
+        }
+        return base.cas(k, e, n);
+      },
+    });
+    await transition(id, ["checkout"], "paid", "test");
+    before = () => eraseOrder(id, "parent asked");
+    expect(await startProduction(id)).toEqual({ ok: false, error: "this order's data was erased" });
+    let json = JSON.stringify(await getOrder(id));
+    expect(json).not.toContain("Zorbalina");
+    expect((await getOrder(id))!.production).toBeFalsy();
+
+    // An unpaid order: a checkout click that read the draft link before the erase.
+    const { id: other } = await orderForDraft("fedcba9876543210fedc", content, "v1");
+    await kv().set(DRAFT("fedcba9876543210fedc", "single"), other); // the click already holds the link
+    before = () => eraseOrder(other, "");
+    await expect(orderForDraft("fedcba9876543210fedc", content, "v1")).rejects.toThrow("was erased");
+    json = JSON.stringify(await getOrder(other));
+    expect(json).not.toContain("Zorbalina");
+    expect(json).not.toContain("parent@site.test");
+    const next = await orderForDraft("fedcba9876543210fedc", content, "v1"); // the next click starts afresh
+    expect(next.id).not.toBe(other);
+  });
+
   it("a worker that finishes a job during an erase deletes its own file (Codex review, stage 3 round 2)", async () => {
     await transition(id, ["checkout"], "paid", "test");
     await secureOrderFiles(id);

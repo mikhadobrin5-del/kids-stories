@@ -97,9 +97,10 @@ async function openSession(order: Order, base: string): Promise<Reply> {
       await updateOrder(cur.id, (o) => (o.stripe.sessionId === old.id ? { ...o, stripe: { ...o.stripe, sessionId: "", sessionUrl: "", expiresAt: 0 } } : null));
     }
 
+    if (cur.erasedAt) throw new Error(`order ${cur.id} was erased`);
     // Claim the next attempt (or join the one another request already claimed).
     const claimed = await updateOrder(cur.id, (o) =>
-      o.stripe.pending || o.stripe.sessionId
+      o.erasedAt || o.stripe.pending || o.stripe.sessionId
         ? null
         : { ...o, stripe: { ...o.stripe, pending: { attempt: o.stripe.attempt + 1, params: JSON.stringify(sessionParams(o, base)) } } },
     );

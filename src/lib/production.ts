@@ -129,7 +129,9 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
   const toPaint = shots.filter((s) => s.paint).length;
   const at = new Date().toISOString();
   const r = await updateOrder(orderId, (o) =>
-    o.status !== "paid"
+    // Checked again here: an erase between the read above and this write must not get the shots (scene pictures,
+    // lines with the child's name) written back into the scrubbed order.
+    o.status !== "paid" || o.erasedAt
       ? null
       : {
           ...o,
@@ -141,6 +143,7 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
           ],
         },
   );
+  if (r?.order.erasedAt) return { ok: false, error: "this order's data was erased" };
   return r?.changed ? { ok: true } : { ok: false, error: `order is ${r?.order.status ?? "missing"}, not paid` };
 }
 
@@ -400,7 +403,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
     const cents = COST[kind];
     let overCap = false;
     const claimed = await save(fresh.id, kind, shot, s.version, (x, pp, o) => {
-      if (!(x.status === "todo" || (x.status === "retry" && x.at <= now))) return false;
+      if (o.erasedAt || !(x.status === "todo" || (x.status === "retry" && x.at <= now))) return false; // never submit for an erased order
       if (pp.costCents + cents > capCents()) {
         Object.assign(x, { status: "manual", error: `cost cap of $${(capCents() / 100).toFixed(2)} reached` });
         overCap = true;
