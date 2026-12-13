@@ -18,10 +18,10 @@ import {
 } from "@/lib/production";
 import { getStory } from "@/lib/stories";
 
-const story = getStory("dino-valley")!;
+const story = getStory("ocean-quest")!;
 const N = story.scenes.length;
 const content: OrderContent = {
-  story: "dino-valley",
+  story: "ocean-quest",
   offer: "single",
   childName: "Zorbalina",
   age: 3,
@@ -261,6 +261,16 @@ describe("production queue (task 05)", () => {
     expect(o.production!.shots.map((s) => s.key)).toEqual(story.scenes.map((s) => s.key));
     expect(sent().filter((j) => j.kind === "clip").at(-1)!.input.image_url).toBe(painted);
     expect(o.production!.costCents).toBe(4 + N * (42 + 2));
+  });
+
+  it("needs the story's soundtrack: without it, production doesn't start (Codex review, stage 3 round 4)", async () => {
+    const dino = getStory("dino-valley")!;
+    expect(dino.music?.url).toBeFalsy(); // not composed yet
+    const { id } = await orderForDraft("fedcba9876543210fedc", { ...content, story: "dino-valley", sceneRefs: dino.scenes.map((_, i) => `https://v3.fal.media/files/d${i}.jpg`) }, "v1");
+    await transition(id, ["checkout"], "paid", "test");
+    const r = await startProduction(id);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("no soundtrack yet");
   });
 
   it("refuses to guess when the order's scene list doesn't match the story", async () => {

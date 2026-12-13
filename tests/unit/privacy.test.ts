@@ -3,7 +3,7 @@ import { B2_ENV, shared as bucket } from "../helpers/fake-b2";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { DRAFT, type OrderContent, getOrder, orderForDraft, transition, updateOrder } from "@/lib/orders";
 import { deliveryLink, eraseOrder, erasePreview, movieForToken, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
-import { type MediaInfo, type Provider, SHOT_MS, advance, startProduction } from "@/lib/production";
+import { type MediaInfo, type Provider, SHOT_MS, advance, approve, redo, startProduction } from "@/lib/production";
 import { eraseStored } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { GET as watch } from "@/app/api/watch/route";
@@ -24,14 +24,14 @@ vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout
 // Task 06: one policy for a family's data. These tests run against an in-memory B2 that keeps every version,
 // like the real bucket, so "deleted" means no version of the file is left anywhere in it.
 
-const story = getStory("dino-valley")!;
+const story = getStory("ocean-quest")!;
 const hex = (n: number) => n.toString(16).padStart(20, "0");
 const DRAFT_ID = "0123456789abcdef0123";
 const photo = `photos/${hex(1)}.jpg`;
 const portrait = `previews/${hex(2)}.png`;
 const scenes = story.scenes.map((_, i) => `previews/${hex(10 + i)}.jpg`);
 const content: OrderContent = {
-  story: "dino-valley",
+  story: "ocean-quest",
   offer: "single",
   childName: "Zorbalina",
   age: 3,
@@ -71,9 +71,10 @@ async function readyOrder() {
   bucket.add(movie);
   await updateOrder(id, (o) => ({
     ...o,
-    status: "ready",
+    status: "review",
     production: { ...o.production!, master: { ...o.production!.master, status: "done", ref: `b2:${movie}` } },
   }));
+  expect(await approve(id)).toBe(true);
   return movie;
 }
 
@@ -137,6 +138,22 @@ describe("the family's movie link (task 06)", () => {
     expect(t2).not.toBe(t);
     expect((await watch(watchUrl(t2))).status).toBe(302);
     expect((await watch(watchUrl(t))).status).toBe(404); // the old one stays dead
+  });
+
+  it("keeps showing the approved movie while a redo is made, and the new one only once it is approved (Codex review, stage 3 round 4)", async () => {
+    const movie = await readyOrder();
+    const t = (await deliveryLink(id))!;
+    expect(await redo(id, story.scenes[0].key, "clip", "too dark")).toBe(true);
+    const v2 = `orders/${id}/master-v2.mp4`;
+    bucket.add(v2);
+    await updateOrder(id, (o) => ({
+      ...o,
+      status: "review", // the new master is done but not approved (and may even have failed QC)
+      production: { ...o.production!, master: { ...o.production!.master, status: "done", ref: `b2:${v2}` } },
+    }));
+    expect((await watch(watchUrl(t))).headers.get("location")).toContain(movie); // still v1
+    expect(await approve(id)).toBe(true);
+    expect((await watch(watchUrl(t))).headers.get("location")).toContain(v2);
   });
 
   it("refuses unknown and malformed tokens", async () => {

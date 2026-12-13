@@ -65,6 +65,8 @@ export type Production = {
   shots: Shot[];
   master: Step;
   qc: Qc | null;
+  /** The master the team approved for the family (a redo makes a new master, which needs its own approval). */
+  approved?: { version: number; ref: string; at: string } | null;
   /** Estimated cost of every submission so far, in cents (fal's dashboard has the exact bill, tagged by order). */
   costCents: number;
   runs: Run[];
@@ -113,6 +115,11 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
   if (order.erasedAt) return { ok: false, error: "this order's data was erased" };
   const story = getStory(order.story);
   if (!story) return { ok: false, error: "unknown story" };
+  // The movie comes with the story's music (checkout and the receipt promise it). It is composed once per story in
+  // the studio and pinned in stories.ts; without it the master would be narration only.
+  if (!story.music?.url) {
+    return { ok: false, error: `"${story.title}" has no soundtrack yet: compose it in the studio (Music) and pin it in stories.ts, then start again` };
+  }
   const lang: Lang = opts.lang === "ru" ? "ru" : "en";
   const voice = VOICES.find((v) => v === opts.voice) ?? VOICES[0];
   // Scenes are positional: picture i belongs to story scene i ("" = not painted yet). A list of another length
@@ -187,8 +194,13 @@ export async function resume(orderId: string): Promise<boolean> {
 export async function approve(orderId: string): Promise<boolean> {
   const at = new Date().toISOString();
   const r = await updateOrder(orderId, (o) =>
-    o.status === "review" && o.production?.master.status === "done"
-      ? { ...o, status: "ready", history: [...o.history, { at, status: "ready", note: "master approved" }] }
+    o.status === "review" && o.production?.master.status === "done" && o.production.master.ref
+      ? {
+          ...o,
+          status: "ready",
+          production: { ...o.production, approved: { version: o.production.master.version, ref: o.production.master.ref, at } },
+          history: [...o.history, { at, status: "ready", note: `master v${o.production.master.version} approved` }],
+        }
       : null,
   );
   return r?.changed ?? false;

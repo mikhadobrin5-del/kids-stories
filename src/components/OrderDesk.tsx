@@ -34,6 +34,7 @@ type Detail = Summary & {
     qc: { ok: boolean; notes: string[] } | null;
     runs: { at: string; kind: string; shot: string; version: number; cents: number; outcome: string; error?: string }[];
     master: StepView;
+    approvedVersion: number | null;
     shots: { key: string; text: string; still: string; paint: StepView | null; clip: StepView; line: StepView }[];
   };
 };
@@ -289,12 +290,12 @@ function One({ id }: { id: string }) {
                 Approve the movie
               </button>
             )}
-            {["ready", "delivered"].includes(o.status) && !o.erasedAt && (
+            {p.approvedVersion != null && !o.erasedAt && (
               <div className="flex flex-wrap items-center gap-3 text-sm">
                 {o.delivery?.url ? (
                   <>
                     <span>
-                      Family link:{" "}
+                      Family link (shows master v{p.approvedVersion}):{" "}
                       <a className="font-bold underline" href={o.delivery.url} target="_blank" rel="noreferrer">
                         {o.delivery.url.slice(0, 24)}…
                       </a>

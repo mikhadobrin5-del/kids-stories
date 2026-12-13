@@ -23,7 +23,7 @@ export function orderRefs(o: Order): string[] {
     ...o.photoRefs,
     o.avatarRef,
     ...o.sceneRefs,
-    ...(p ? [...p.shots.flatMap((s) => [s.still, s.paint?.ref ?? "", s.clip.ref, s.line.ref]), p.master.ref] : []),
+    ...(p ? [...p.shots.flatMap((s) => [s.still, s.paint?.ref ?? "", s.clip.ref, s.line.ref]), p.master.ref, p.approved?.ref ?? ""] : []),
   ];
   return [...new Set(refs.filter(Boolean))];
 }
@@ -155,6 +155,7 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
               line: { ...s.line, ref: "", status: s.line.status === "done" ? "done" : "manual" },
             })),
             master: { ...cur.production.master, ref: "", status: cur.production.master.status === "done" ? "done" : "manual" },
+            approved: null,
           }
         : null,
       outbox: cur.outbox.map((m) => ({ ...m, mail: null, status: m.status === "sent" ? "sent" : "failed", lastError: m.status === "sent" ? m.lastError : "erased" })),
@@ -194,7 +195,7 @@ export async function erasePreview(refs: unknown[]): Promise<EraseReport> {
 /** Creates (or returns) the family's private link to an approved movie. */
 export async function deliveryLink(orderId: string): Promise<string | null> {
   const o = await getOrder(orderId);
-  if (!o || o.erasedAt || !["ready", "delivered"].includes(o.status) || o.production?.master.status !== "done") return null;
+  if (!o || o.erasedAt || !o.production?.approved?.ref) return null;
   const token = randomBytes(24).toString("base64url");
   const r = await updateOrder(orderId, (cur) =>
     cur.delivery && !cur.delivery.revokedAt ? null : { ...cur, delivery: { token, createdAt: new Date().toISOString(), revokedAt: null } },
@@ -221,6 +222,7 @@ export async function movieForToken(token: string): Promise<{ order: Order; ref:
   const id = await kv().get(TOKEN(token));
   const o = id ? await getOrder(id) : null;
   if (!o || o.erasedAt || !o.delivery || o.delivery.token !== token || o.delivery.revokedAt) return null;
-  const ref = o.production?.master.status === "done" ? o.production.master.ref : "";
+  // Only the master the team approved: a redo's new master stays private until it is approved in its turn.
+  const ref = o.production?.approved?.ref ?? "";
   return ref ? { order: o, ref } : null;
 }

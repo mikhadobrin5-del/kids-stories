@@ -148,7 +148,8 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   `erasedAt` and deletes its own file. The movie link is revoked, the draft link deleted, production stopped. Kept: id, amounts, Stripe ids, status
   history (accounting). Copies at fal can't be deleted by us; they expire within 30 days (the erase reports how many).
 - **The movie** is reachable only through `/watch?t=<token>` (24 random bytes): each view gets a 10-minute signed
-  address, so revoking the link (order desk) stops it at once. The file's own address is never handed out.
+  address, so revoking the link (order desk) stops it at once. The file's own address is never handed out. The link
+  serves the master the team approved (`production.approved`); a redo's new master stays private until approved.
 - **Real money needs private storage**: the sales gate stays closed (`no_private_storage`) with live Stripe keys and
   no B2. Sandbox testing works without it.
 - **Analytics**: none yet (task 08); child identifiers must never reach it.
@@ -231,6 +232,7 @@ order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/
   submissions are not charged. Past `PRODUCTION_CAP_USD` (default $8 per order) nothing is submitted without a person.
   fal calls carry tags `kind`, `order` (opaque id) and `env`, so fal's usage page shows the real bill per order.
 - **Master**: clips back to back (10 s each), each line 0.5 s into its shot, the story's pinned soundtrack under all.
+  Production doesn't start for a story without a pinned soundtrack (`music.url` in `stories.ts`).
   Automatic QC: MP4, H.264, AAC, length within 1.5 s, width ≥ 1024 px, sane frame rate. A person still watches it in
   Safari and Chrome before "Approve". Title and end cards are not in the server master yet (the browser studio cut has them).
 - **Files**: results are kept under `orders/<order id>/` in B2 (`keepOrderFile`) when B2 is configured, otherwise at

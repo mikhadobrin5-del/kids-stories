@@ -62,6 +62,7 @@ async function detail(o: Order) {
           qc: p.qc,
           runs: p.runs.slice(-60),
           master: { ...p.master, url: await signed(p.master.ref) },
+          approvedVersion: p.approved?.version ?? null,
           shots: await Promise.all(
             p.shots.map(async (s) => ({
               key: s.key,
