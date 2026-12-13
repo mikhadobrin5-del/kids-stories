@@ -35,7 +35,7 @@ async function notify(s: Stripe.Checkout.Session) {
     `Offer: ${m.offer}`,
     `Look: ${m.look ?? "real"}`,
     `Story: ${story?.title ?? m.story}`,
-    `Child: ${m.child_name} (${m.relationship}, occasion: ${m.occasion})`,
+    `Child: ${m.child_name}${m.age ? `, ${m.age} y.o.` : ""} (${m.relationship}${m.occasion ? `, occasion: ${m.occasion}` : ""})`,
     `Customer: ${email}`,
   ];
   // Signed links valid 7 days (the S3 maximum), so the studio can open the assets from the email.

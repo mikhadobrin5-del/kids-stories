@@ -21,20 +21,13 @@ const AGES: [number, string][] = [
   [3.5, "3½"],
   ...[4, 5, 6, 7, 8, 9, 10, 11, 12].map((n): [number, string] => [n, String(n)]),
 ];
-const OCCASIONS = [
-  ["🎂", "Birthday"],
-  ["🎄", "Christmas"],
-  ["🌟", "A big milestone"],
-  ["🎁", "A gift"],
-  ["💛", "Just because"],
-  ["✨", "Something else"],
-] as const;
 const LOOKS = [
   { key: "real", icon: "📸", title: "Real-life", text: "Looks just like them, like a live-action film" },
   { key: "toon", icon: "🧸", title: "Animated", text: "3D cartoon-movie style" },
 ] as const;
-const STEP_TITLES = ["The hero", "The occasion", "Photos", "Your email"];
+const STEP_TITLES = ["The hero", "Photos", "Your email"];
 const MAX_TRIES = 3; // generations per draft (first + 2 more); the server also rate-limits
+const FREE_RETAKES = 3; // "Not like them? Repaint" on single scenes, per draft
 const DRAFT_TTL = 7 * 24 * 3600 * 1000;
 
 type Asset = { ref: string; url: string };
@@ -46,7 +39,7 @@ type Narration = { lang: Lang; name: string; voice: string; urls: string[] };
 
 // Everything needed to pick up where the parent left off (refresh, back from checkout, came back later).
 type Draft = {
-  v: 2;
+  v: 3;
   step: number;
   name: string;
   /** Age in years (half-year steps; 0.5 = under one), or null when not given (older drafts). */
@@ -72,6 +65,10 @@ type Draft = {
   /** Studio: portrait variants to pick from, and their jobs. */
   portraits: SceneState[];
   portraitJobs: string[];
+  /** Face-check score (0–10) of each painted scene; null when unchecked. */
+  faces: (number | null)[];
+  /** Single scenes the family repainted from the preview. */
+  retakes: number;
   narration: Narration | null;
   /** Studio: a freshly composed soundtrack, until it's pinned in the story template. */
   music: string;
@@ -80,7 +77,7 @@ type Draft = {
 };
 
 const blank = (): Draft => ({
-  v: 2,
+  v: 3,
   step: 1,
   name: "",
   age: null,
@@ -103,6 +100,8 @@ const blank = (): Draft => ({
   shots: [],
   portraits: [],
   portraitJobs: [],
+  faces: [],
+  retakes: 0,
   narration: null,
   music: "",
   error: "",
@@ -185,6 +184,34 @@ async function waitFor(requestId: string, kind: "image" | "video", timeoutMs: nu
   throw new Error("This is taking longer than usual. Tap “Try again” to keep waiting.");
 }
 
+type Face = { score: number | null; pass: boolean };
+
+/** Does the child in this picture still look like the photos? Fails open. */
+async function faceCheck(photoRefs: string[], imageRef: string): Promise<Face> {
+  return postJson<Face>("/api/preview/check", { photoRefs, imageRef }).catch(() => ({ score: null, pass: true }));
+}
+
+type SceneOrder = { avatarRef: string; photoRefs: string[]; story: string; look: Look; age: number | null; only: string[] };
+
+/** Paint one scene once more (same prompt, new seed) and wait for it. */
+async function paintScene(order: SceneOrder, alive: () => boolean): Promise<Asset> {
+  const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", order);
+  return waitFor(r.jobs[0].requestId, "image", 4 * 60_000, alive);
+}
+
+/**
+ * Face-check a painted scene. When the child doesn't look like themselves (a new face, a different
+ * child), paint the scene once more and keep whichever looks more like them. ~$0.002 a check.
+ */
+async function keepLikeness(first: Asset, photoRefs: string[], again: () => Promise<Asset>): Promise<{ asset: Asset; score: number | null }> {
+  const face = await faceCheck(photoRefs, first.ref);
+  if (face.pass) return { asset: first, score: face.score };
+  const retake = await again().catch(() => null);
+  if (!retake) return { asset: first, score: face.score };
+  const face2 = await faceCheck(photoRefs, retake.ref);
+  return (face2.score ?? 0) > (face.score ?? 0) ? { asset: retake, score: face2.score } : { asset: first, score: face.score };
+}
+
 export default function Wizard({ story }: { story: Story }) {
   const storageKey = `tmm:draft:${story.slug}`;
   const dRef = useRef<Draft>(blank());
@@ -233,7 +260,7 @@ export default function Wizard({ story }: { story: Story }) {
       if (!dRef.current.photoRefs.length) {
         const list = [...photosRef.current].sort((a, b) => a.slot - b.slot);
         if (!list.length) {
-          update({ phase: "form", step: 3 });
+          update({ phase: "form", step: 2 });
           setFormError("Please add the photos again (they aren't kept when the page reloads).");
           return;
         }
@@ -284,16 +311,23 @@ export default function Wizard({ story }: { story: Story }) {
       await Promise.all(
         jobs.map(async (job, i) => {
           if (dRef.current.scenes[i]) return;
-          const asset = await waitFor(job, "image", 4 * 60_000, alive).catch(() => false as const);
+          const first = await waitFor(job, "image", 4 * 60_000, alive).catch(() => null);
           if (!alive()) return;
-          update((c) => ({ scenes: c.scenes.map((v, j) => (j === i ? asset : v)) }));
+          const c = dRef.current;
+          const order = { avatarRef: c.avatar!.ref, photoRefs: c.photoRefs, story: story.slug, look: c.look, age: c.age, only: [story.scenes[i].key] };
+          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(order, alive)) : null;
+          if (!alive()) return;
+          update((cur) => ({
+            scenes: cur.scenes.map((v, j) => (j === i ? (kept?.asset ?? false) : v)),
+            faces: story.scenes.map((_, j) => (j === i ? (kept?.score ?? null) : (cur.faces[j] ?? null))),
+          }));
         }),
       );
     } catch (e) {
       if (!alive() || (e instanceof Error && e.message === "cancelled")) return;
       update({ phase: "error", error: e instanceof Error ? e.message : "Something went wrong." });
     }
-  }, [story.slug, update]);
+  }, [story.slug, story.scenes, update]);
 
   const resumeClip = useCallback(
     async (job: string) => {
@@ -333,7 +367,9 @@ export default function Wizard({ story }: { story: Story }) {
     let saved: Draft | null = null;
     try {
       const x = JSON.parse(localStorage.getItem(storageKey) ?? "null");
-      if (x?.v === 2 && Date.now() - x.savedAt < DRAFT_TTL) saved = { ...blank(), ...x };
+      if ((x?.v === 2 || x?.v === 3) && Date.now() - x.savedAt < DRAFT_TTL) saved = { ...blank(), ...x };
+      // v2 drafts had a 4-step form with "The occasion" as step 2.
+      if (saved && x.v === 2) saved = { ...saved, v: 3, step: ([1, 2, 2, 3] as const)[Math.min(3, Math.max(0, x.step - 1))] };
     } catch {
       /* ignore */
     }
@@ -389,10 +425,9 @@ export default function Wizard({ story }: { story: Story }) {
     if (s === 1 && !d.name.trim()) return setFormError("Please add the child's first name.");
     if (s === 1 && d.age === null) return setFormError(`Please choose how old ${childName} is.`);
     if (s === 1 && !d.relationship) return setFormError(`Please choose who you are to ${childName}.`);
-    if (s === 2 && !d.occasion) return setFormError("Please choose an occasion.");
-    if (s === 3 && !photos.length && !d.photoRefs.length) return setFormError(`Please add at least one photo of ${childName}.`);
-    if (s === 3 && !d.consent) return setFormError("Please confirm you have permission to use these photos.");
-    if (s === 4) {
+    if (s === 2 && !photos.length && !d.photoRefs.length) return setFormError(`Please add at least one photo of ${childName}.`);
+    if (s === 2 && !d.consent) return setFormError("Please confirm you have permission to use these photos.");
+    if (s === 3) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) return setFormError("Please enter a valid email address.");
       update((c) => ({
         phase: "working",
@@ -403,6 +438,7 @@ export default function Wizard({ story }: { story: Story }) {
         avatar: null,
         avatarJob: "",
         sceneJobs: [],
+        faces: [],
         scenes: [],
         clip: { state: "idle" },
         shots: [],
@@ -467,6 +503,7 @@ export default function Wizard({ story }: { story: Story }) {
       avatar: null,
       avatarJob: "",
       sceneJobs: [],
+      faces: [],
       scenes: [],
       clip: { state: "idle" },
       shots: [],
@@ -480,7 +517,7 @@ export default function Wizard({ story }: { story: Story }) {
 
   function startOver() {
     run.current++;
-    update({ phase: "form", step: 3, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], clip: { state: "idle" }, shots: [], error: "" });
+    update({ phase: "form", step: 2, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], faces: [], clip: { state: "idle" }, shots: [], error: "" });
     setPhotoList([]);
     scrollTop();
   }
@@ -531,7 +568,7 @@ export default function Wizard({ story }: { story: Story }) {
   }
 
   // Studio: repaint one scene with the current portrait and age. Its shot no longer matches, so it's reset.
-  async function repaintScene(i: number) {
+  async function repaintScene(i: number, onError: (m: string) => void = setStudioError) {
     const c = dRef.current;
     if (!c.avatar) return;
     update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? null : v)), shots: setShot(cur.shots, i, { state: "idle" }) }));
@@ -547,11 +584,26 @@ export default function Wizard({ story }: { story: Story }) {
       const job = r.jobs[0].requestId;
       update((cur) => ({ sceneJobs: story.scenes.map((_, j) => (j === i ? job : (cur.sceneJobs[j] ?? ""))) }));
       const asset = await waitFor(job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
-      update((cur) => (cur.sceneJobs[i] === job ? { scenes: cur.scenes.map((v, j) => (j === i ? asset : v)) } : {}));
+      const face = asset ? await faceCheck(c.photoRefs, asset.ref) : null;
+      update((cur) =>
+        cur.sceneJobs[i] === job
+          ? {
+              scenes: cur.scenes.map((v, j) => (j === i ? asset : v)),
+              faces: story.scenes.map((_, j) => (j === i ? (face?.score ?? null) : (cur.faces[j] ?? null))),
+            }
+          : {},
+      );
     } catch (e) {
-      setStudioError(e instanceof Error ? e.message : "The studio is busy.");
+      onError(e instanceof Error ? e.message : "The studio is busy.");
       update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? false : v)) }));
     }
+  }
+
+  // The family's own "doesn't look like them" button on a preview scene (a few free ones).
+  function retakeScene(i: number) {
+    if (dRef.current.retakes >= FREE_RETAKES) return;
+    update((c) => ({ retakes: c.retakes + 1 }));
+    void repaintScene(i, setNotice);
   }
 
   // Studio: swap in a new set of photos, then paint 4 fresh portraits from them.
@@ -641,6 +693,7 @@ export default function Wizard({ story }: { story: Story }) {
         childName: c.name.trim(),
         relationship: c.relationship,
         occasion: c.occasion,
+        age: c.age,
         email: c.email.trim(),
         photoRefs: c.photoRefs,
         look: c.look,
@@ -843,6 +896,15 @@ export default function Wizard({ story }: { story: Story }) {
                     <span className="absolute top-2.5 left-2.5 rounded-full bg-black/55 px-2.5 py-0.5 text-xs font-bold text-white backdrop-blur">
                       Scene {i + 1}
                     </span>
+                    {s && d.retakes < FREE_RETAKES && (
+                      <button
+                        type="button"
+                        onClick={() => retakeScene(i)}
+                        className="absolute right-2.5 bottom-2.5 rounded-full bg-white/90 px-3 py-1 text-xs font-extrabold shadow backdrop-blur transition hover:bg-white"
+                      >
+                        ↻ Not like {childName}? Repaint
+                      </button>
+                    )}
                   </div>
                   <figcaption className="p-4 text-lg leading-snug">{personalize(scene.caption, childName)}</figcaption>
                 </figure>
@@ -997,6 +1059,12 @@ export default function Wizard({ story }: { story: Story }) {
                       )}
                       <span className="absolute top-1.5 left-1.5 rounded-full bg-black/55 px-2 py-0.5 text-[11px] font-bold text-white">
                         {i + 1}
+                        {s && typeof d.faces[i] === "number" && (
+                          <span className={d.faces[i]! < 6 ? "text-red-300" : ""} title="Face match with the photos, 0–10">
+                            {" "}
+                            · 👤 {d.faces[i]}
+                          </span>
+                        )}
                       </span>
                       <span className="absolute top-1.5 right-1.5 text-sm" aria-label={`Scene ${i + 1}: ${st}`}>
                         {st === "done" ? (
@@ -1199,12 +1267,12 @@ export default function Wizard({ story }: { story: Story }) {
     <form onSubmit={next} noValidate className="card mt-6 p-6 sm:p-8">
       <div className="flex items-center justify-between text-sm font-bold text-muted">
         <span>
-          Step {d.step} of 4 · {STEP_TITLES[d.step - 1]}
+          Step {d.step} of {STEP_TITLES.length} · {STEP_TITLES[d.step - 1]}
         </span>
         <span>Free preview</span>
       </div>
-      <div className="mt-2 grid grid-cols-4 gap-1.5" aria-hidden>
-        {[1, 2, 3, 4].map((i) => (
+      <div className="mt-2 grid grid-cols-3 gap-1.5" aria-hidden>
+        {[1, 2, 3].map((i) => (
           <span key={i} className={`h-1.5 rounded-full transition-colors ${i <= d.step ? "bg-gradient-to-r from-accent to-accent-2" : "bg-black/10"}`} />
         ))}
       </div>
@@ -1251,25 +1319,6 @@ export default function Wizard({ story }: { story: Story }) {
 
       {d.step === 2 && (
         <div key="s2" className="mt-6 animate-rise space-y-5">
-          <h2 className="font-display text-2xl font-bold sm:text-3xl">What&apos;s the occasion?</h2>
-          <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
-            {OCCASIONS.map(([icon, label]) => (
-              <button
-                key={label}
-                type="button"
-                className={tile(d.occasion === label)}
-                onClick={() => update({ occasion: label })}
-              >
-                <span className="text-3xl">{icon}</span>
-                <span className="font-extrabold">{label}</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {d.step === 3 && (
-        <div key="s3" className="mt-6 animate-rise space-y-5">
           <div>
             <h2 className="font-display text-2xl font-bold sm:text-3xl">Add photos of {childName}</h2>
             <p className="mt-1 text-muted">
@@ -1318,8 +1367,8 @@ export default function Wizard({ story }: { story: Story }) {
         </div>
       )}
 
-      {d.step === 4 && (
-        <div key="s4" className="mt-6 animate-rise space-y-5">
+      {d.step === 3 && (
+        <div key="s3" className="mt-6 animate-rise space-y-5">
           <h2 className="font-display text-2xl font-bold sm:text-3xl">Last step! Where should we send updates?</h2>
           <label className="block">
             <span className="text-sm font-bold text-muted">Your email</span>
@@ -1340,7 +1389,7 @@ export default function Wizard({ story }: { story: Story }) {
               {story.cover} {story.title}
             </p>
             <p className="mt-1 text-sm text-muted">
-              Starring <strong className="text-foreground">{childName}</strong> · {d.occasion || "Any occasion"} ·{" "}
+              Starring <strong className="text-foreground">{childName}</strong> ·{" "}
               {photos.length || d.photoRefs.length} photo{(photos.length || d.photoRefs.length) === 1 ? "" : "s"} ·{" "}
               {d.look === "real" ? "Real-life look" : "Animated look"}
             </p>
@@ -1379,7 +1428,7 @@ export default function Wizard({ story }: { story: Story }) {
           </button>
         )}
         <button type="submit" className="btn btn-primary flex-1 text-lg">
-          {d.step === 4 ? `Create ${d.name.trim() ? `${d.name.trim()}'s` : "the"} free preview ✨` : "Continue →"}
+          {d.step === 3 ? `Create ${d.name.trim() ? `${d.name.trim()}'s` : "the"} free preview ✨` : "Continue →"}
         </button>
       </div>
     </form>

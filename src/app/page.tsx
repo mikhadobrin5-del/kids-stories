@@ -3,9 +3,9 @@ import { OFFERS, formatUsd, perMovie } from "@/lib/offers";
 import { STORIES } from "@/lib/stories";
 
 const STEPS = [
-  { icon: "🗺️", title: "Pick an adventure", text: "Space, the deep blue sea, or a valley of friendly dinosaurs." },
-  { icon: "📸", title: "Add one photo", text: "A clear, front-facing photo is all it takes. No account needed." },
-  { icon: "✨", title: "Meet the hero", text: "In about two minutes, see your child's character, 5 movie scenes and a trailer." },
+  { icon: "🗺️", title: "Pick an adventure", text: "Christmas with Santa, space, the deep blue sea, or a valley of friendly dinosaurs." },
+  { icon: "📸", title: "Add a few photos", text: "A close-up, a smile and a full-length photo give the best likeness. No account needed." },
+  { icon: "✨", title: "Meet the hero", text: "In about two minutes, see your child as the hero, the movie's scenes and a trailer." },
   { icon: "🍿", title: "Get the full movie", text: "Love it? The narrated movie with music arrives by email within 48 hours." },
 ];
 
@@ -16,7 +16,7 @@ const FAQ = [
   ],
   [
     "What kind of photo works best?",
-    "One recent, front-facing photo in good light, with nothing covering the face (no sunglasses or hats) and only your child in the picture.",
+    "Three or four recent photos in good light: a close-up of the face, a smile, the head turned a little, and one head to toe. Nothing covering the face (no sunglasses or hats), and only your child in the picture. One photo works too.",
   ],
   [
     "What do I get when I order?",
@@ -48,13 +48,13 @@ export default function Home() {
         <div className="relative mx-auto grid max-w-6xl items-center gap-10 px-4 pt-10 pb-14 sm:pt-16 lg:grid-cols-[1.1fr_1fr] lg:pb-24">
           <div className="text-center lg:text-left">
             <p className="inline-flex items-center gap-2 rounded-full bg-white/80 px-3 py-1 text-xs font-extrabold tracking-wider text-accent uppercase shadow-sm">
-              <span className="animate-twinkle">✨</span> One photo · Free preview
+              <span className="animate-twinkle">✨</span> A few photos · Free preview
             </p>
             <h1 className="mt-4 font-display text-[2.6rem] leading-[1.05] font-bold tracking-tight sm:text-6xl">
               Your child, the <span className="text-gradient">hero</span> of their own animated movie
             </h1>
             <p className="mx-auto mt-5 max-w-xl text-lg text-muted lg:mx-0">
-              Pick an adventure, add one photo, and watch your child step into the story before you pay. The gift
+              Pick an adventure, add a few photos, and watch your child step into the story before you pay. The gift
               they&apos;ll shout <strong className="text-foreground">&ldquo;That&apos;s me!&rdquo;</strong> at.
             </p>
             <div className="mt-8 flex flex-col items-center gap-3 sm:flex-row sm:justify-center lg:justify-start">
@@ -86,9 +86,14 @@ export default function Home() {
                   className={`absolute ${pos} w-[56%] animate-float overflow-hidden rounded-[1.75rem] bg-gradient-to-br ${s.theme} p-3 shadow-2xl shadow-black/20 ring-4 ring-white`}
                   style={{ animationDelay: `${i * 0.8}s` }}
                 >
-                  <div className="relative grid aspect-[3/4] place-items-center rounded-2xl bg-white/10">
-                    <span className="text-7xl drop-shadow-lg sm:text-8xl">{s.cover}</span>
-                    {s.sparkles.slice(0, 3).map((e, j) => (
+                  <div className="relative grid aspect-[3/4] place-items-center overflow-hidden rounded-2xl bg-white/10">
+                    {s.image ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={s.image} alt="" className="absolute inset-0 h-full w-full object-cover" />
+                    ) : (
+                      <span className="text-7xl drop-shadow-lg sm:text-8xl">{s.cover}</span>
+                    )}
+                    {s.sparkles.slice(0, s.image ? 0 : 3).map((e, j) => (
                       <span
                         key={j}
                         className="absolute animate-twinkle text-xl"
@@ -120,9 +125,21 @@ export default function Home() {
               href={`/create/${s.slug}`}
               className="card group overflow-hidden transition duration-300 hover:-translate-y-1 hover:shadow-xl active:scale-[0.99]"
             >
-              <div className={`relative grid aspect-[16/10] place-items-center bg-gradient-to-br ${s.theme}`}>
-                <span className="text-7xl drop-shadow-xl transition duration-300 group-hover:scale-110">{s.cover}</span>
-                {s.sparkles.map((e, j) => (
+              <div
+                className={`relative grid place-items-center overflow-hidden bg-gradient-to-br ${s.theme} ${s.image ? "aspect-[4/5]" : "aspect-[16/10]"}`}
+              >
+                {s.image ? (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={s.image}
+                    alt={`${s.title}: a child as the hero`}
+                    loading="lazy"
+                    className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105"
+                  />
+                ) : (
+                  <span className="text-7xl drop-shadow-xl transition duration-300 group-hover:scale-110">{s.cover}</span>
+                )}
+                {s.sparkles.slice(0, s.image ? 0 : 4).map((e, j) => (
                   <span
                     key={j}
                     className="absolute animate-twinkle text-lg"
@@ -144,7 +161,7 @@ export default function Home() {
 
       {/* HOW IT WORKS */}
       <section id="how" className="mx-auto max-w-6xl scroll-mt-20 px-4 py-14">
-        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">From one photo to their own movie</h2>
+        <h2 className="text-center font-display text-3xl font-bold sm:text-4xl">From a few photos to their own movie</h2>
         <ol className="mt-8 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           {STEPS.map((s, i) => (
             <li key={s.title} className="card relative p-6">
@@ -238,7 +255,7 @@ export default function Home() {
           <span aria-hidden className="absolute top-6 left-8 animate-twinkle text-2xl">⭐</span>
           <span aria-hidden className="absolute right-10 bottom-8 animate-twinkle text-2xl [animation-delay:1s]">✨</span>
           <h2 className="font-display text-3xl font-bold sm:text-5xl">Ready to see them in the story?</h2>
-          <p className="mx-auto mt-3 max-w-md text-white/80">It takes one photo and about two minutes. The preview is free.</p>
+          <p className="mx-auto mt-3 max-w-md text-white/80">It takes a few photos and about two minutes. The preview is free.</p>
           <Link href="#stories" className="btn mt-7 bg-white px-8 text-lg text-foreground shadow-xl">
             Create a free preview →
           </Link>

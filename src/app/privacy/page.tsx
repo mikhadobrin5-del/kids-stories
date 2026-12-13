@@ -26,7 +26,7 @@ export default function Privacy() {
       <h3>Information you give us</h3>
       <ul>
         <li>
-          <strong>About the child:</strong> first name, the occasion, your relationship to the child, and one to three
+          <strong>About the child:</strong> first name, age, your relationship to the child, and one to four
           photos. Please don&apos;t send anything else about the child.
         </li>
         <li>
