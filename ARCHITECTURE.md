@@ -25,7 +25,8 @@ progress (the "draft") lives in the browser's `localStorage`.
 | --- | --- |
 | `/` | Landing: hero, story cards, how it works, pricing, privacy, FAQ |
 | `/create/[story]` | The preview wizard (`src/components/Wizard.tsx`) for one story. `?studio=1` shows the team's studio tools |
-| `/success` | After Stripe Checkout. Reads the Checkout Session from Stripe and shows the order |
+| `/success` | After Stripe Checkout, or `?order=`. Shows the order's status from our store (never confirms payment itself) |
+| `/studio`, `/studio/orders` | Studio key login; the team's order desk (`src/components/OrderDesk.tsx`, task 05) |
 | `/privacy`, `/terms` | Legal pages (`src/components/LegalPage.tsx`) |
 | `/opengraph-image` | Generated social card |
 
@@ -49,6 +50,9 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
 | `/api/checkout` | Creates or resumes the order for this draft and its Checkout Session, only while sales are open (else 503) | — | checkout 30 |
 | `/api/stripe/webhook` | Verifies, de-duplicates and applies Checkout events to the order (see "Orders and payments") | — | — |
+| `/api/studio/orders` | `GET` list / `?id=` one order with signed file links; `POST` start, tick, redo, resume, approve (studio key required) | production cap | api 300 |
+| `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | — |
+| `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): advances orders in production, retries owed emails | — | — |
 
 ### Spend control (task 01)
 
@@ -177,6 +181,33 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 - **Consent**: the photo-permission wording has a version (`src/lib/consent.ts`); checkout requires the current one
   and stores it with the time on the order.
 
+## Production of paid orders (task 05)
+
+```
+order desk "Start" ─▶ queued ─▶ rendering: per shot a 10 s clip (Kling) + a narrated line (ElevenLabs)
+                                   └─ all done ─▶ master: fal ffmpeg compose ─▶ QC (fal ffmpeg metadata) ─▶ review
+order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/line" ─▶ new version ─▶ recompose
+```
+
+- **Worker** (`advance()` in `src/lib/production.ts`): idempotent, run by the order desk ("Check progress"), by fal's
+  webhook (`/api/production/hook?order=&sig=`, HMAC of the order id with `STUDIO_KEY`; only a nudge, results are
+  always read from fal) and by the daily cron (`/api/cron`, `CRON_SECRET`, `vercel.json`).
+- **Jobs** per order × shot × version, stored on the order (`order.production`): `todo → running → done`, or
+  `retry` (two retries after 1 and 5 minutes) and then `manual` (a person decides). A step is claimed with
+  compare-and-set before it is submitted, so parallel workers never submit it twice; a claim whose submission was never
+  recorded is retried after 2 minutes. A result from an older version is ignored.
+- **Costs**: every submission is a run with its estimated cost (clip $0.42, line $0.02, master $0.05); refused
+  submissions are not charged. Past `PRODUCTION_CAP_USD` (default $8 per order) nothing is submitted without a person.
+  fal calls carry tags `kind`, `order` (opaque id) and `env`, so fal's usage page shows the real bill per order.
+- **Master**: clips back to back (10 s each), each line 0.5 s into its shot, the story's pinned soundtrack under all.
+  Automatic QC: MP4, H.264, AAC, length within 1.5 s, width ≥ 1024 px, sane frame rate. A person still watches it in
+  Safari and Chrome before "Approve". Title and end cards are not in the server master yet (the browser studio cut has them).
+- **Files**: results are kept under `orders/<order id>/` in B2 (`keepOrderFile`) when B2 is configured, otherwise at
+  fal (30 days). Order files are never accepted from a browser (`isRef` rejects them) and never served by `/api/media`.
+- **Order desk** (`/studio/orders`, `/api/studio/orders`): needs `STUDIO_KEY` and the studio cookie, and stays closed
+  when `STUDIO_KEY` is missing (it shows children's photos and parents' emails). Orders are listed from
+  `orders:index` in the store (newest first).
+
 ## Environment variables
 
 See `.env.example`. Secrets are set by the owner in Vercel, per environment (Production / Preview).
@@ -190,7 +221,8 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 | `NEXT_PUBLIC_SITE_URL`, `NEXT_PUBLIC_BRAND_NAME`, `NEXT_PUBLIC_SUPPORT_EMAIL`, `NEXT_PUBLIC_COMPANY_NAME` | Public site settings (a real support email is required to open sales) |
 | `KV_REST_API_URL`, `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_*`) | Shared store for spend counters (Upstash Redis via Vercel Marketplace) |
 | `DAILY_BUDGET_USD`, `DAILY_STUDIO_BUDGET_USD` | Daily AI spend ceilings (defaults $10 and $15) |
-| `STUDIO_KEY` | Locks the studio tools behind `/studio` |
+| `STUDIO_KEY` | Locks the studio tools behind `/studio`; opens the order desk; signs the fal webhook |
+| `PRODUCTION_CAP_USD`, `CRON_SECRET`, `FAL_COMPOSE_MODEL` | Per-order AI ceiling; the daily worker; the master's compose model |
 | `SALES_PAUSED`, `NEXT_PUBLIC_PACK_ENABLED` | Sales kill switch; turn the 3-movie pack on |
 
 ## Tests

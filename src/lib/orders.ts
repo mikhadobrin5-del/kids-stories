@@ -2,6 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import { kv } from "@/lib/kv";
 import { MOVIE, OFFERS, type OfferKey } from "@/lib/offers";
+import type { Production } from "@/lib/production";
 
 // Orders live in our own store (Upstash Redis), keyed by an id we create before Stripe is involved.
 // Stripe only ever sees the order id and the price: the child's name, photos and pictures stay here.
@@ -93,12 +94,16 @@ export type Order = OrderContent & {
   dueAt: string | null;
   stripe: StripeState;
   outbox: OutboxItem[];
+  /** The full movie's jobs, runs and costs (task 05); set when the team starts production. */
+  production?: Production | null;
   history: { at: string; status: OrderStatus; note: string }[];
 };
 
 export const outboxItem = (kind: OutboxKind): OutboxItem => ({ kind, status: "pending", attempts: 0, leaseUntil: 0, lastError: "", sentAt: "", mail: null });
 
 const ORDER = (id: string) => `order:${id}`;
+const INDEX = "orders:index";
+const INDEX_MAX = 2000;
 const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;
 export const ORDER_ID = /^ord_[0-9a-f]{20}$/;
 export const DRAFT_ID = /^[0-9a-f-]{16,64}$/i;
@@ -174,7 +179,10 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
   for (let i = 0; i < 20; i++) {
     // Create the order if it doesn't exist yet. This also heals a link whose first order write never happened
     // (a crash or a store error between the two writes): any later click creates the order for that link.
-    if (await kv().cas(ORDER(id), null, JSON.stringify(fresh))) return fresh;
+    if (await kv().cas(ORDER(id), null, JSON.stringify(fresh))) {
+      await indexOrder(id).catch((e) => console.error("order index", e)); // the studio list; the order itself is safe
+      return fresh;
+    }
     // It exists (a second click, or an earlier visit): an unpaid order takes the latest content.
     const r = await updateOrder(id, (o) =>
       o.status === "checkout" || o.status === "payment_failed"
@@ -205,3 +213,19 @@ export async function transition(
 
 /** Deadline for an order paid at `paidAt`. */
 export const dueFrom = (paidAt: Date) => new Date(paidAt.getTime() + MOVIE.deliveryHours * 3600_000).toISOString();
+
+/** Newest first. The studio's order list and the daily worker read it. */
+async function indexOrder(id: string): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    const raw = await kv().get(INDEX);
+    const ids = raw ? (JSON.parse(raw) as string[]) : [];
+    if (ids.includes(id)) return;
+    if (await kv().cas(INDEX, raw, JSON.stringify([id, ...ids].slice(0, INDEX_MAX)))) return;
+  }
+  throw new Error("order index: too many concurrent updates");
+}
+
+export async function listOrderIds(limit = 200): Promise<string[]> {
+  const raw = await kv().get(INDEX);
+  return raw ? (JSON.parse(raw) as string[]).slice(0, limit) : [];
+}

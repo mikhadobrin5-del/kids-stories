@@ -9,6 +9,9 @@ import { falClient, isFalUrl } from "@/lib/ai";
 // The browser never gets B2 credentials; it gets short-lived signed URLs for display.
 
 const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3)$/;
+// A paid order's files. Never accepted from a browser (isRef rejects them): only the server makes and reads them.
+const ORDER_KEY = /^orders\/ord_[0-9a-f]{20}\/[a-z0-9-]{1,60}\.(jpg|png|webp|mp4|mp3)$/;
+export const isOrderRef = (ref: unknown): ref is string => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
 
 let s3: S3Client | null = null;
 function b2(): { client: S3Client; bucket: string } | null {
@@ -59,6 +62,22 @@ export async function storeResult(falUrl: string, jobId: string, ext: "jpg" | "p
   const r = await fetch(falUrl);
   if (!r.ok) throw new Error(`fetch result failed: ${r.status}`);
   return put(`previews/${jobId}.${ext}`, new Uint8Array(await r.arrayBuffer()), TYPES[ext]);
+}
+
+/** True when private storage (B2) is configured. Without it, results stay at fal (30 days, public by URL). */
+export const privateStorage = () => b2() !== null;
+
+/**
+ * Keep a paid order's file under orders/<order id>/ (kept for the movie's lifetime, removed by an erase).
+ * Without B2 the provider's URL is returned as it is.
+ */
+export async function keepOrderFile(orderId: string, name: string, url: string, ext: "jpg" | "png" | "webp" | "mp4" | "mp3"): Promise<string> {
+  if (!b2()) return url;
+  const r = await fetch(url);
+  if (!r.ok) throw new Error(`fetch result failed: ${r.status}`);
+  const key = `orders/${orderId}/${name}.${ext}`;
+  if (!ORDER_KEY.test(key)) throw new Error(`bad order file name: ${key}`);
+  return put(key, new Uint8Array(await r.arrayBuffer()), TYPES[ext]);
 }
 
 /** A URL that fal (or a browser, or an email) can fetch. B2 objects get a signed URL. */

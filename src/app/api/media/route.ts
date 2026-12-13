@@ -4,7 +4,7 @@ import { isRef, toUrl } from "@/lib/storage";
 // - Images are streamed through us, so the browser can draw them on a <canvas>
 //   (the free trailer) without CORS problems, and the link never expires.
 // - Videos and audio are redirected to a fresh signed URL (too big to proxy through a function).
-// The child's original photo (photos/) is never served.
+// The child's original photo (photos/) and a paid order's files (orders/) are never served here.
 export async function GET(request: Request) {
   const ref = new URL(request.url).searchParams.get("ref");
   if (!isRef(ref) || ref.startsWith("b2:photos/")) return new Response("Not found", { status: 404 });

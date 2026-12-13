@@ -34,6 +34,17 @@ export function isStudio(request: Request): boolean {
   return same(cookie(request, STUDIO_COOKIE), token(key));
 }
 
+/**
+ * The team's order desk shows children's names, photos and parents' emails, so unlike the tools above it is
+ * closed (not open) when STUDIO_KEY is missing.
+ */
+export function isStudioAdmin(request: Request): boolean {
+  // The cookie is read first on purpose: a GET handler that never touches the request would be prerendered.
+  const given = cookie(request, STUDIO_COOKIE);
+  const key = process.env.STUDIO_KEY;
+  return Boolean(key) && same(given, token(key!));
+}
+
 /** The cookie value for a correct key, or null. */
 export function studioToken(given: string): string | null {
   const key = process.env.STUDIO_KEY;

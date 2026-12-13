@@ -1,0 +1,297 @@
+"use client";
+/* eslint-disable @next/next/no-img-element -- short-lived signed URLs from private storage, studio only */
+
+import Link from "next/link";
+import { useSearchParams } from "next/navigation";
+import { useCallback, useEffect, useState } from "react";
+import { VOICES } from "@/lib/voices";
+
+// The team's order desk: every order, and for one order its files, the production queue, costs and actions.
+// Data comes from /api/studio/orders (studio key required).
+
+type StepView = { status: string; version: number; attempts: number; error: string; url: string };
+type Summary = { id: string; number: string; status: string; story: string; child: string; createdAt: string; paidAt: string | null; dueAt: string | null; costCents: number; waiting: number };
+type Detail = Summary & {
+  email: string;
+  age: number | null;
+  relationship: string;
+  look: string;
+  consent: { version: string; at: string };
+  amountCents: number;
+  history: { at: string; status: string; note: string }[];
+  duplicates: string[];
+  outbox: { kind: string; status: string; attempts: number; lastError: string; sentAt: string }[];
+  photos: string[];
+  portrait: string;
+  scenes: string[];
+  capCents: number;
+  production: null | {
+    lang: string;
+    voice: string;
+    costCents: number;
+    qc: { ok: boolean; notes: string[] } | null;
+    runs: { at: string; kind: string; shot: string; version: number; cents: number; outcome: string; error?: string }[];
+    master: StepView;
+    shots: { key: string; text: string; still: string; clip: StepView; line: StepView }[];
+  };
+};
+
+const usd = (c: number) => `$${(c / 100).toFixed(2)}`;
+const when = (iso: string | null) => (iso ? new Date(iso).toLocaleString() : "—");
+
+async function load<T>(url: string): Promise<{ data: T | null; error: string }> {
+  const r = await fetch(url, { cache: "no-store" }).catch(() => null);
+  if (!r) return { data: null, error: "Network error." };
+  const data = await r.json().catch(() => null);
+  return r.ok ? { data: data as T, error: "" } : { data: null, error: data?.error ?? `Error ${r.status}` };
+}
+
+async function act(body: Record<string, unknown>): Promise<string> {
+  const r = await fetch("/api/studio/orders", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }).catch(() => null);
+  if (!r) return "Network error.";
+  const data = await r.json().catch(() => ({}));
+  return r.ok ? "" : data.error || "That didn't work (the order may have moved on). Refresh and try again.";
+}
+
+function Badge({ s }: { s: string }) {
+  const tone =
+    s === "done" || s === "ready" || s === "delivered" || s === "paid"
+      ? "bg-emerald-100 text-emerald-800"
+      : s === "manual" || s === "payment_failed" || s === "refunded"
+        ? "bg-red-100 text-red-800"
+        : s === "review"
+          ? "bg-amber-100 text-amber-800"
+          : "bg-black/5 text-foreground";
+  return <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${tone}`}>{s}</span>;
+}
+
+function List() {
+  const [orders, setOrders] = useState<Summary[] | null>(null);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    load<{ orders: Summary[] }>("/api/studio/orders").then((r) => {
+      setOrders(r.data?.orders ?? null);
+      setError(r.error);
+    });
+  }, []);
+  if (error) return <p className="font-bold text-red-700">{error} <Link className="underline" href="/studio">Unlock the studio</Link></p>;
+  if (!orders) return <p className="text-muted">Loading…</p>;
+  if (!orders.length) return <p className="text-muted">No orders yet.</p>;
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full text-left text-sm">
+        <thead className="text-muted">
+          <tr>
+            <th className="p-2">Order</th>
+            <th className="p-2">Status</th>
+            <th className="p-2">Story</th>
+            <th className="p-2">Hero</th>
+            <th className="p-2">Paid</th>
+            <th className="p-2">Due</th>
+            <th className="p-2">AI cost</th>
+          </tr>
+        </thead>
+        <tbody>
+          {orders.map((o) => (
+            <tr key={o.id} className="border-t border-black/5">
+              <td className="p-2 font-bold">
+                <Link className="underline" href={`/studio/orders?id=${o.id}`}>{o.number}</Link>
+              </td>
+              <td className="p-2">
+                <Badge s={o.status} /> {o.waiting > 0 && <Badge s="manual" />}
+              </td>
+              <td className="p-2">{o.story}</td>
+              <td className="p-2">{o.child}</td>
+              <td className="p-2">{when(o.paidAt)}</td>
+              <td className="p-2">{when(o.dueAt)}</td>
+              <td className="p-2">{usd(o.costCents)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+}
+
+function StepCell({ label, s, onRedo }: { label: string; s: StepView; onRedo?: () => void }) {
+  return (
+    <div className="space-y-1">
+      <div>
+        {label} v{s.version} <Badge s={s.status} /> {s.attempts > 1 && <span className="text-xs text-muted">try {s.attempts}</span>}
+      </div>
+      {s.error && <p className="text-xs text-red-700">{s.error}</p>}
+      {s.url && label === "clip" && <video className="w-48 rounded-lg" src={s.url} controls preload="none" />}
+      {s.url && label === "line" && <audio className="w-48" src={s.url} controls preload="none" />}
+      {onRedo && (
+        <button className="text-xs font-bold text-accent underline" onClick={onRedo}>
+          Redo {label}
+        </button>
+      )}
+    </div>
+  );
+}
+
+function One({ id }: { id: string }) {
+  const [o, setO] = useState<Detail | null>(null);
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [lang, setLang] = useState("en");
+  const [voice, setVoice] = useState<string>(VOICES[0]);
+
+  const refresh = useCallback(
+    () =>
+      load<Detail>(`/api/studio/orders?id=${id}`).then((r) => {
+        setO(r.data);
+        setError(r.error);
+      }),
+    [id],
+  );
+  useEffect(() => {
+    load<Detail>(`/api/studio/orders?id=${id}`).then((r) => {
+      setO(r.data);
+      setError(r.error);
+    });
+  }, [id]);
+
+  async function run(body: Record<string, unknown>, confirmText?: string) {
+    if (confirmText && !window.confirm(confirmText)) return;
+    setBusy(true);
+    setError(await act({ id, ...body }));
+    await refresh();
+    setBusy(false);
+  }
+
+  if (!o) return <p className={error ? "font-bold text-red-700" : "text-muted"}>{error || "Loading…"}</p>;
+  const p = o.production;
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center gap-3">
+        <h2 className="font-display text-2xl font-bold">{o.number}</h2>
+        <Badge s={o.status} />
+        <span className="text-muted">
+          {o.story} · {o.child}
+          {o.age ? `, ${o.age} y.o.` : ""} ({o.relationship}) · {o.look} · {usd(o.amountCents)} · due {when(o.dueAt)}
+        </span>
+      </div>
+      {error && <p className="font-bold text-red-700">{error}</p>}
+      {o.duplicates.length > 0 && <p className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">Paid twice: refund session(s) {o.duplicates.join(", ")} in Stripe.</p>}
+
+      <div className="card space-y-3 p-4">
+        <p className="text-sm text-muted">
+          Customer {o.email} · consent v{o.consent.version} at {when(o.consent.at)}
+        </p>
+        <div className="flex flex-wrap gap-2">
+          {o.photos.map((u, i) => (u ? <img key={i} src={u} alt={`Photo ${i + 1}`} className="h-24 rounded-lg object-cover" /> : null))}
+          {o.portrait && <img src={o.portrait} alt="Portrait" className="h-24 rounded-lg object-cover ring-2 ring-accent" />}
+        </div>
+      </div>
+
+      {!p && o.status === "paid" && (
+        <div className="card flex flex-wrap items-center gap-3 p-4">
+          <span className="font-bold">Start production</span>
+          <select className="rounded-xl border-2 border-black/10 px-3 py-2" value={lang} onChange={(e) => setLang(e.target.value)}>
+            <option value="en">English narration</option>
+            <option value="ru">Russian narration</option>
+          </select>
+          <select className="rounded-xl border-2 border-black/10 px-3 py-2" value={voice} onChange={(e) => setVoice(e.target.value)}>
+            {VOICES.map((v) => (
+              <option key={v}>{v}</option>
+            ))}
+          </select>
+          <button
+            className="btn btn-primary"
+            disabled={busy}
+            onClick={() => run({ action: "start", lang, voice }, `Start production? About ${o.scenes.length} × $0.44 for clips and lines, plus the master. Cap ${usd(o.capCents)}.`)}
+          >
+            Start
+          </button>
+        </div>
+      )}
+
+      {p && (
+        <div className="card space-y-4 p-4">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="font-bold">Production</span>
+            <span className="text-sm text-muted">
+              {p.lang} · {p.voice} · AI cost {usd(p.costCents)} of {usd(o.capCents)} cap
+            </span>
+            <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "tick" })}>
+              {busy ? "Working…" : "Check progress"}
+            </button>
+            {[p.master, ...p.shots.flatMap((s) => [s.clip, s.line])].some((s) => s.status === "manual") && (
+              <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "resume" }, "Run the waiting steps again?")}>
+                Run waiting steps again
+              </button>
+            )}
+          </div>
+          <div className="grid gap-3">
+            {p.shots.map((s, i) => (
+              <div key={s.key} className="flex flex-wrap items-start gap-4 border-t border-black/5 pt-3">
+                {s.still && <img src={s.still} alt={`Scene ${i + 1}`} className="h-20 rounded-lg object-cover" />}
+                <p className="w-56 text-sm">{s.text}</p>
+                <StepCell label="clip" s={s.clip} onRedo={() => run({ action: "redo", shot: s.key, what: "clip" }, "Make a new clip for this shot (about $0.42)?")} />
+                <StepCell label="line" s={s.line} onRedo={() => run({ action: "redo", shot: s.key, what: "line" }, "Record this line again (about $0.02)?")} />
+              </div>
+            ))}
+          </div>
+          <div className="space-y-2 border-t border-black/5 pt-3">
+            <div>
+              Master v{p.master.version} <Badge s={p.master.status} />
+            </div>
+            {p.master.error && <p className="text-sm text-red-700">{p.master.error}</p>}
+            {p.qc && (
+              <p className={p.qc.ok ? "text-sm font-bold text-emerald-700" : "text-sm font-bold text-red-700"}>
+                {p.qc.ok ? "Automatic checks passed (MP4, H.264, AAC, length). Watch it in Safari and Chrome before approving." : `Checks: ${p.qc.notes.join("; ")}`}
+              </p>
+            )}
+            {p.master.url && <video className="w-full max-w-2xl rounded-xl" src={p.master.url} controls preload="metadata" />}
+            {o.status === "review" && (
+              <button className="btn btn-primary" disabled={busy} onClick={() => run({ action: "approve" }, "Approve this master for delivery?")}>
+                Approve the movie
+              </button>
+            )}
+          </div>
+          <details>
+            <summary className="cursor-pointer text-sm font-bold">Runs ({p.runs.length})</summary>
+            <ul className="mt-2 space-y-1 text-xs text-muted">
+              {p.runs.map((r, i) => (
+                <li key={i}>
+                  {when(r.at)} · {r.kind} {r.shot} v{r.version} · {r.outcome} · {usd(r.cents)} {r.error ? `· ${r.error}` : ""}
+                </li>
+              ))}
+            </ul>
+          </details>
+        </div>
+      )}
+
+      <div className="card space-y-2 p-4 text-sm">
+        <p className="font-bold">Emails</p>
+        {o.outbox.map((m) => (
+          <p key={m.kind}>
+            {m.kind} <Badge s={m.status} /> {m.attempts > 0 && `· ${m.attempts} tries`} {m.lastError && <span className="text-red-700">· {m.lastError}</span>}
+          </p>
+        ))}
+        <p className="pt-2 font-bold">History</p>
+        {o.history.map((h, i) => (
+          <p key={i} className="text-muted">
+            {when(h.at)} · {h.status} · {h.note}
+          </p>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export default function OrderDesk() {
+  const id = useSearchParams().get("id");
+  return (
+    <div className="space-y-4">
+      {id && (
+        <Link className="text-sm font-bold underline" href="/studio/orders">
+          ← All orders
+        </Link>
+      )}
+      {id ? <One key={id} id={id} /> : <List />}
+    </div>
+  );
+}

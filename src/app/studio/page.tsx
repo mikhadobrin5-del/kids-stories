@@ -11,6 +11,9 @@ export default function StudioPage() {
         <h1 className="mt-3 font-display text-3xl font-bold">Studio</h1>
         <p className="mt-2 text-muted">For the team. Enter the studio key to unlock the movie tools on this browser.</p>
         <StudioLogin />
+        <p className="mt-5 text-sm text-muted">
+          Then open the <a className="font-bold underline" href="/studio/orders">order desk</a>.
+        </p>
       </div>
     </div>
   );
