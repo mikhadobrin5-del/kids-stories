@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MemoryKv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, orderForDraft, transition } from "@/lib/orders";
-import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, startOverPatch } from "@/lib/draft-id";
+import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
 
 // The preview page ties a preview to its order by the draft id (one order per draft). Codex review, stage 3 round 8:
 // a family that paid in one tab and then started over with new photos in another must get a new order.
@@ -66,5 +66,29 @@ describe("preview jobs per draft (Codex review, stage 4)", () => {
     expect(polledJobs(a)).toEqual(["job-a1", "job-a2"]); // A keeps its own
     notePolledJob("", "job-x"); // a job before the draft had an id is nobody's
     expect(polledJobs("")).toEqual([]);
+  });
+});
+
+describe("files a preview deletion covers (task 06)", () => {
+  it("every stored file of the draft, including the studio narration that says the child's name (Codex review, stage 4)", () => {
+    const media = (ref: string) => `/api/media?ref=${encodeURIComponent(ref)}`;
+    const refs = previewRefs({
+      photoRefs: ["b2:previews/p1.jpg"],
+      avatar: { ref: "b2:previews/a.jpg" },
+      scenes: [{ ref: "b2:previews/s1.jpg" }, null],
+      portraits: [{ ref: "b2:previews/a.jpg" }],
+      clip: { url: media("b2:previews/c.mp4") },
+      shots: [{ url: media("b2:previews/shot1.mp4") }, {}],
+      narration: { urls: [media("b2:previews/line1.mp3"), media("b2:previews/line2.mp3")] },
+    });
+    expect(refs).toEqual([
+      "b2:previews/p1.jpg",
+      "b2:previews/a.jpg",
+      "b2:previews/s1.jpg",
+      "b2:previews/c.mp4",
+      "b2:previews/shot1.mp4",
+      "b2:previews/line1.mp3",
+      "b2:previews/line2.mp3",
+    ]);
   });
 });

@@ -9,7 +9,7 @@ import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSa
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
-import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, startOverPatch } from "@/lib/draft-id";
+import { checkoutDraftId, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -180,21 +180,6 @@ async function uploadPhoto(file: File): Promise<string> {
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "Upload failed. Please check your connection and try again.");
   return data.ref as string;
-}
-
-/** Every stored file this draft points to: photos, portrait(s), scenes and clips (task 06, self-service delete). */
-function draftRefs(d: Draft): string[] {
-  const fromUrl = (u?: string) => {
-    if (!u) return "";
-    try {
-      return new URL(u, "https://site.invalid").searchParams.get("ref") ?? "";
-    } catch {
-      return "";
-    }
-  };
-  const assets = [d.avatar, ...d.scenes, ...(d.portraits ?? [])].filter((a): a is Asset => Boolean(a));
-  const refs = [...d.photoRefs, ...assets.map((a) => a.ref), fromUrl(d.clip?.url), ...(d.shots ?? []).map((s) => fromUrl(s.url))];
-  return [...new Set(refs.filter(Boolean))];
 }
 
 /** Every job of this draft, finished or still running (its result may land in our bucket after a delete). */
@@ -581,7 +566,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     if (!window.confirm("Delete your photos and this preview from our servers? This can't be undone.")) return;
     try {
       // The job ids too: a result still being collected is fenced on the server and never kept.
-      await postJson("/api/erase", { refs: draftRefs(dRef.current), jobs: draftJobs(dRef.current) });
+      await postJson("/api/erase", { refs: previewRefs(dRef.current), jobs: draftJobs(dRef.current) });
     } catch (e) {
       update({ error: e instanceof Error ? e.message : "We couldn't delete everything right now. Please try again." });
       return;

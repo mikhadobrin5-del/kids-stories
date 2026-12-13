@@ -49,3 +49,41 @@ export const polledJobs = (draftId: string): string[] => [...(polled.get(draftId
 export function forgetPolledJobs(draftId: string): void {
   polled.delete(draftId);
 }
+
+type Stored = { ref: string } | null | undefined | false; // false: a picture that failed
+
+/** The parts of a preview draft that point to stored files. */
+export type PreviewFiles = {
+  photoRefs: string[];
+  avatar: Stored;
+  scenes: Stored[];
+  portraits?: Stored[];
+  clip?: { url?: string } | null;
+  shots?: { url?: string }[];
+  narration?: { urls: string[] } | null;
+};
+
+/**
+ * Every stored file a preview draft points to, for "Delete my photos" (task 06): photos, portrait(s), scenes, clips
+ * and the studio narration, whose recordings say the child's name (Codex review, stage 4). Files served through
+ * `/api/media?ref=…` are named by that ref.
+ */
+export function previewRefs(d: PreviewFiles): string[] {
+  const fromUrl = (u?: string) => {
+    if (!u) return "";
+    try {
+      return new URL(u, "https://site.invalid").searchParams.get("ref") ?? "";
+    } catch {
+      return "";
+    }
+  };
+  const assets = [d.avatar, ...d.scenes, ...(d.portraits ?? [])].filter((a): a is { ref: string } => Boolean(a));
+  const refs = [
+    ...d.photoRefs,
+    ...assets.map((a) => a.ref),
+    fromUrl(d.clip?.url),
+    ...(d.shots ?? []).map((x) => fromUrl(x.url)),
+    ...(d.narration?.urls ?? []).map(fromUrl),
+  ];
+  return [...new Set(refs.filter(Boolean))];
+}
