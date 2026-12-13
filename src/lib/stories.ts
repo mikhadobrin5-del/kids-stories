@@ -22,7 +22,7 @@ export type Story = {
   cover: string; // emoji, shown until the story has a poster image
   /** The story's poster: the hero in this world, framed vertically. Painted once from a reference child. */
   poster: string;
-  /** The painted poster (3:4), pinned once it exists. */
+  /** The painted poster (3:4), pinned once it exists. Painted 2026-12-13 with Andrei's son as the reference, with his OK. */
   image?: string;
   /** Tailwind gradient classes for the story's cover art. */
   theme: string;
@@ -43,6 +43,7 @@ export const STORIES: Story[] = [
     titleRu: "Секретный помощник Санты",
     tagline: "A sleigh ride, a broken toy machine, and the most magical Christmas Eve.",
     cover: "🎅",
+    image: "https://v3b.fal.media/files/b/0ab63ab1/31jVvUUf11uVppmZgxAqm_ZRB7RjpF.jpg",
     poster:
       "outdoors on a snowy Christmas Eve night: the child stands in front of Santa's red sleigh with reindeer in a glowing snowy village, holding a little golden key, warm Christmas lights, gentle snowfall and a big moon",
     theme: "from-red-600 via-rose-600 to-emerald-600",
@@ -107,6 +108,7 @@ export const STORIES: Story[] = [
     title: "The Space Explorer",
     tagline: "A rocket, a lost little star, and a trip across the galaxy.",
     cover: "🚀",
+    image: "https://v3b.fal.media/files/b/0ab63abb/c4GXfSQvqphAokHyVo6f1_mMHLoPAT.jpg",
     poster:
       "the child stands on a small glowing moon in front of their shiny little rocket (plain spacesuit patches with stars and planets, no real space-agency logos), the bubble helmet tucked under one arm, a friendly glowing little star floating next to them, colourful planets and the galaxy behind",
     theme: "from-indigo-600 via-violet-600 to-fuchsia-500",
@@ -151,6 +153,7 @@ export const STORIES: Story[] = [
     title: "The Ocean Quest",
     tagline: "A dive to the bottom of the sea to save a coral city.",
     cover: "🐠",
+    image: "https://v3b.fal.media/files/b/0ab63ab1/IEs_LaJrlPznjJA27k3CM_xo96OyKZ.jpg",
     poster:
       "deep underwater in a sunlit coral city: the child swims among colourful coral towers, friendly tropical fish and a curious sea turtle, light rays from the surface, shimmering bubbles",
     theme: "from-sky-500 via-cyan-500 to-teal-400",
@@ -195,6 +198,7 @@ export const STORIES: Story[] = [
     title: "The Dino Valley Picnic",
     tagline: "A magic map, a hidden valley, and a dinosaur who needs a friend.",
     cover: "🦕",
+    image: "https://v3b.fal.media/files/b/0ab63ab1/oMcNFk_C1huiCF5TXJSQH_T3QBEgqM.jpg",
     poster:
       "a sunny hidden valley with giant ferns and a waterfall: the child sits on a checked picnic blanket next to a friendly baby dinosaur, sharing a sandwich, a tall gentle long-neck dinosaur in the background",
     theme: "from-lime-500 via-emerald-500 to-amber-400",
