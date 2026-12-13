@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryKv } from "@/lib/kv";
+import { getStory } from "@/lib/stories";
 
 type CreateArgs = [Record<string, unknown>, { idempotencyKey: string }];
 type FakeSession = { id: string; url: string | null; status: "open" | "complete" | "expired"; expires_at: number };
@@ -62,7 +63,8 @@ const order = {
   photoRefs: ["https://v3.fal.media/files/photo-zz.jpg"],
   look: "toon",
   avatarRef: "https://v3.fal.media/files/a.jpg",
-  sceneRefs: ["https://v3.fal.media/files/s1.jpg"],
+  // One per story scene, in order; the second one failed in the preview ("": production paints it).
+  sceneRefs: getStory("dino-valley")!.scenes.map((_, i) => (i === 1 ? "" : `https://v3.fal.media/files/s${i}.jpg`)),
 };
 
 const OPEN = {
@@ -130,6 +132,16 @@ describe("checkout when open (tasks 03, 04)", () => {
     expect((await POST(post({ ...order, consent: false }))).status).toBe(400);
     expect((await POST(post({ ...order, consentVersion: "old" }))).status).toBe(400);
     expect(create).not.toHaveBeenCalled();
+  });
+
+  it("keeps every scene in its place: a list that doesn't match the story is refused (Codex review, stage 3)", async () => {
+    const { POST, orders } = await route(OPEN);
+    expect((await POST(post({ ...order, sceneRefs: order.sceneRefs.filter(Boolean) }))).status).toBe(400); // compacted
+    expect((await POST(post({ ...order, sceneRefs: order.sceneRefs.map(() => "") }))).status).toBe(400); // nothing painted
+    expect(create).not.toHaveBeenCalled();
+    const ok = await POST(post(order));
+    const saved = await orders.getOrder((await ok.json()).orderId);
+    expect(saved?.sceneRefs).toEqual(order.sceneRefs); // "" stays at position 2 for production to paint
   });
 
   it("sells at the catalogue price and sends Stripe no child data", async () => {

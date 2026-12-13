@@ -24,7 +24,8 @@ const Order = z.object({
   photoRefs: z.array(ref).min(1).max(4),
   look: z.enum(["real", "toon"]).default("real"),
   avatarRef: ref,
-  sceneRefs: z.array(ref).min(1).max(8),
+  // Positional: entry i is story scene i, "" when its preview picture failed (production paints it).
+  sceneRefs: z.array(z.union([ref, z.literal("")])).min(1).max(8),
 });
 
 type SessionParams = Stripe.Checkout.SessionCreateParams;
@@ -171,6 +172,9 @@ export async function POST(request: Request) {
   if (o.consentVersion !== CONSENT_VERSION) return Response.json({ error: "Please confirm the photo permission again.", code: "consent" }, { status: 400 });
   const story = getStory(o.story);
   if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
+  if (o.sceneRefs.length !== story.scenes.length || !o.sceneRefs.some(Boolean)) {
+    return Response.json({ error: "Some order details are missing." }, { status: 400 });
+  }
 
   try {
     const order = await orderForDraft(

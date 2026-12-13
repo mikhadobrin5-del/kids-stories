@@ -5,7 +5,7 @@ import { SUPPORT_EMAIL } from "@/lib/offers";
 // Whether the site may take money right now. Ordering opens only when every piece a paying family
 // relies on is in place; otherwise the site runs in an honest preview-only mode and says so up front.
 
-export type ClosedReason = "paused" | "no_payments" | "no_webhook" | "no_store" | "no_support";
+export type ClosedReason = "paused" | "no_payments" | "no_webhook" | "no_store" | "no_support" | "no_private_storage";
 
 export type Sales = { open: true } | { open: false; reason: ClosedReason };
 
@@ -15,6 +15,9 @@ export function sales(env: NodeJS.ProcessEnv = process.env, support: string | nu
   if (!env.STRIPE_WEBHOOK_SECRET) return { open: false, reason: "no_webhook" }; // payments could never be confirmed
   if (!kvCredentials(env)) return { open: false, reason: "no_store" }; // orders must outlive a server instance: URL and token
   if (!support) return { open: false, reason: "no_support" };
+  // Real money only with private storage for the movies (task 06): without B2, files stay at public provider URLs
+  // that can't be revoked and expire long before the 12 months we promise. Sandbox testing doesn't need it.
+  if (liveMode(env) && !(env.B2_KEY_ID && env.B2_APPLICATION_KEY && env.B2_BUCKET && env.B2_ENDPOINT)) return { open: false, reason: "no_private_storage" };
   return { open: true };
 }
 

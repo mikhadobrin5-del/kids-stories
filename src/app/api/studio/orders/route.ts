@@ -1,13 +1,15 @@
 import { after } from "next/server";
 import { falProvider } from "@/lib/fal-provider";
 import { guard } from "@/lib/guard";
-import { type Order, ORDER_ID, getOrder, listOrderIds, orderNumber } from "@/lib/orders";
+import { type Order, ORDER_ID, type OrderView, getOrder, listOrderIds, orderNumber } from "@/lib/orders";
+import { deliveryLink, eraseOrder, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
 import { advance, approve, capCents, redo, resume, startProduction } from "@/lib/production";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { isStudioAdmin } from "@/lib/studio";
 
 export const maxDuration = 60;
+const PAGE = 100;
 
 // The team's order desk (/studio/orders): the list of orders, one order with all its files, and the
 // production actions. Only with the studio key (and never when STUDIO_KEY is missing): it shows children's
@@ -27,7 +29,9 @@ function summary(o: Order) {
     paidAt: o.paidAt,
     dueAt: o.dueAt,
     costCents: o.production?.costCents ?? 0,
-    waiting: o.production ? [...o.production.shots.flatMap((s) => [s.clip, s.line]), o.production.master].filter((s) => s.status === "manual").length : 0,
+    waiting: o.production
+      ? [...o.production.shots.flatMap((s) => [...(s.paint ? [s.paint] : []), s.clip, s.line]), o.production.master].filter((s) => s.status === "manual").length
+      : 0,
   };
 }
 
@@ -41,6 +45,8 @@ async function detail(o: Order) {
     look: o.look,
     consent: o.consent,
     amountCents: o.amountCents,
+    erasedAt: o.erasedAt ?? null,
+    delivery: o.delivery ? { url: o.delivery.revokedAt ? "" : `/watch?t=${o.delivery.token}`, createdAt: o.delivery.createdAt, revokedAt: o.delivery.revokedAt } : null,
     history: o.history,
     duplicates: o.stripe.duplicates,
     outbox: o.outbox.map(({ kind, status, attempts, lastError, sentAt }) => ({ kind, status, attempts, lastError, sentAt })),
@@ -61,6 +67,7 @@ async function detail(o: Order) {
               key: s.key,
               text: s.text,
               still: await signed(s.still),
+              paint: s.paint ? { ...s.paint, url: "" } : null,
               clip: { ...s.clip, url: await signed(s.clip.ref) },
               line: { ...s.line, url: await signed(s.line.ref) },
             })),
@@ -72,13 +79,18 @@ async function detail(o: Order) {
 
 export async function GET(request: Request) {
   if (!isStudioAdmin(request)) return denied();
-  const id = new URL(request.url).searchParams.get("id");
+  const params = new URL(request.url).searchParams;
+  const id = params.get("id");
   if (id) {
     const o = ORDER_ID.test(id) ? await getOrder(id) : null;
     return o ? Response.json(await detail(o)) : Response.json({ error: "No such order." }, { status: 404 });
   }
-  const orders = (await Promise.all((await listOrderIds(200)).map((x) => getOrder(x)))).filter((o): o is Order => o !== null);
-  return Response.json({ orders: orders.map(summary) });
+  // Paid orders by default (every one, page by page); "all" also shows checkouts that were never paid.
+  const view: OrderView = params.get("view") === "all" ? "all" : "paid";
+  const offset = Math.max(0, Math.floor(Number(params.get("offset")) || 0));
+  const { ids, total } = await listOrderIds(view, offset, PAGE);
+  const orders = (await Promise.all(ids.map((x) => getOrder(x)))).filter((o): o is Order => o !== null);
+  return Response.json({ orders: orders.map(summary), total, next: offset + ids.length < total ? offset + ids.length : null });
 }
 
 type Action = { action?: unknown; id?: unknown; shot?: unknown; what?: unknown; lang?: unknown; voice?: unknown; note?: unknown };
@@ -94,6 +106,9 @@ export async function POST(request: Request) {
 
   switch (b?.action) {
     case "start": {
+      // First the order's own copies of its photos and scenes (private storage), then the jobs.
+      const secured = await secureOrderFiles(id).then(() => "", (e: Error) => e.message);
+      if (secured) return Response.json({ error: `Could not copy the order's files: ${secured}` }, { status: 502 });
       const r = await startProduction(id, { lang: b.lang === "ru" ? "ru" : "en", voice: typeof b.voice === "string" ? b.voice : undefined });
       if (!r.ok) return Response.json({ error: r.error }, { status: 409 });
       kick();
@@ -116,6 +131,18 @@ export async function POST(request: Request) {
     case "approve": {
       const ok = await approve(id);
       return Response.json({ ok }, { status: ok ? 200 : 409 });
+    }
+    case "link": {
+      const token = await deliveryLink(id);
+      return token ? Response.json({ ok: true, url: `/watch?t=${token}` }) : Response.json({ error: "The movie isn't approved yet." }, { status: 409 });
+    }
+    case "revoke": {
+      const ok = await revokeDeliveryLink(id);
+      return Response.json({ ok }, { status: ok ? 200 : 409 });
+    }
+    case "erase": {
+      const report = await eraseOrder(id, typeof b.note === "string" ? b.note.slice(0, 200) : "");
+      return report ? Response.json({ ok: true, report }) : Response.json({ error: "No such order." }, { status: 404 });
     }
     default:
       return Response.json({ error: "Unknown action." }, { status: 400 });

@@ -238,6 +238,50 @@ describe("production queue (task 05)", () => {
     await advance(orderId, f.provider, t0 + CLAIM_TIMEOUT_MS + 1);
     expect((await prod()).shots[0].clip).toMatchObject({ status: "retry", error: "submission was not recorded" });
   });
+
+  it("paints a scene the preview missed before animating it, in its own place (Codex review, stage 3)", async () => {
+    const { id } = await orderForDraft("fedcba9876543210fedc", { ...content, sceneRefs: content.sceneRefs.map((r, i) => (i === 1 ? "" : r)) }, "v1");
+    await transition(id, ["checkout"], "paid", "test");
+    expect(await startProduction(id)).toEqual({ ok: true });
+    const f = fake();
+    await advance(id, f.provider);
+    const sent = () => [...f.jobs.values()];
+    const still = sent().find((j) => j.kind === "still")!;
+    expect(still.input).toMatchObject({ aspect_ratio: "21:9", image_urls: [content.avatarRef, ...content.photoRefs] });
+    expect(String(still.input.prompt)).toContain(story.scenes[1].prompt);
+    // Scene 2's clip waits for its picture; every other scene starts at once.
+    expect(sent().filter((j) => j.kind === "clip").map((j) => j.input.image_url)).toEqual(content.sceneRefs.filter((_, i) => i !== 1));
+    f.finish("still");
+    await advance(id, f.provider);
+    const o = (await getOrder(id))!;
+    const painted = o.production!.shots[1].still;
+    expect(painted).toMatch(/#still-.+-v1$/);
+    expect(o.sceneRefs[1]).toBe(painted); // same position in the order
+    expect(o.production!.shots.map((s) => s.key)).toEqual(story.scenes.map((s) => s.key));
+    expect(sent().filter((j) => j.kind === "clip").at(-1)!.input.image_url).toBe(painted);
+    expect(o.production!.costCents).toBe(4 + N * (42 + 2));
+  });
+
+  it("refuses to guess when the order's scene list doesn't match the story", async () => {
+    const { id } = await orderForDraft("fedcba9876543210fedc", { ...content, sceneRefs: content.sceneRefs.slice(1) }, "v1");
+    await transition(id, ["checkout"], "paid", "test");
+    const r = await startProduction(id);
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain("scene pictures");
+  });
+
+  it("an erased order is never worked on again, even with jobs in flight (task 06)", async () => {
+    const f = fake();
+    await startProduction(orderId);
+    await advance(orderId, f.provider);
+    const submitted = vi.mocked(f.provider.submit).mock.calls.length;
+    await updateOrder(orderId, (o) => ({ ...o, erasedAt: new Date().toISOString() }));
+    f.finish();
+    expect(await advance(orderId, f.provider)).toEqual([]);
+    expect(f.provider.check).not.toHaveBeenCalled();
+    expect(f.provider.keep).not.toHaveBeenCalled(); // nothing is copied back into an erased order
+    expect(vi.mocked(f.provider.submit).mock.calls.length).toBe(submitted);
+  });
 });
 
 describe("master assembly and checks", () => {

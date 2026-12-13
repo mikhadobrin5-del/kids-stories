@@ -59,7 +59,7 @@ export async function studioEmail(order: Order): Promise<Mail> {
     ...(await Promise.all([
       ...order.photoRefs.map((r, i) => link(`Photo ${i + 1}`, r)),
       link("Hero portrait", order.avatarRef),
-      ...order.sceneRefs.map((r, i) => link(`Scene ${i + 1}`, r)),
+      ...order.sceneRefs.map((r, i) => (r ? link(`Scene ${i + 1}`, r) : Promise.resolve(`Scene ${i + 1}: not painted in the preview (production paints it)`))),
     ])),
   ];
   return { to: process.env.ORDERS_EMAIL ?? "", subject: `New order ${orderNumber(order.id)}: ${story?.title ?? order.story}`, text: lines.join("\n") };

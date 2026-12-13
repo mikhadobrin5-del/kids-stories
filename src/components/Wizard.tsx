@@ -178,6 +178,21 @@ async function uploadPhoto(file: File): Promise<string> {
   return data.ref as string;
 }
 
+/** Every stored file this draft points to: photos, portrait(s), scenes and clips (task 06, self-service delete). */
+function draftRefs(d: Draft): string[] {
+  const fromUrl = (u?: string) => {
+    if (!u) return "";
+    try {
+      return new URL(u, "https://site.invalid").searchParams.get("ref") ?? "";
+    } catch {
+      return "";
+    }
+  };
+  const assets = [d.avatar, ...d.scenes, ...(d.portraits ?? [])].filter((a): a is Asset => Boolean(a));
+  const refs = [...d.photoRefs, ...assets.map((a) => a.ref), fromUrl(d.clip?.url), ...(d.shots ?? []).map((s) => fromUrl(s.url))];
+  return [...new Set(refs.filter(Boolean))];
+}
+
 async function postJson<T>(url: string, body: unknown): Promise<T> {
   const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
@@ -541,6 +556,17 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     void pipeline();
   }
 
+  async function deletePreview() {
+    if (!window.confirm("Delete your photos and this preview from our servers? This can't be undone.")) return;
+    try {
+      await postJson("/api/erase", { refs: draftRefs(dRef.current) });
+    } catch (e) {
+      update({ error: e instanceof Error ? e.message : "We couldn't delete everything right now. Please try again." });
+      return;
+    }
+    startOver();
+  }
+
   function startOver() {
     run.current++;
     update({ phase: "form", step: 2, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], faces: [], clip: { state: "idle" }, shots: [], error: "" });
@@ -730,7 +756,11 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         photoRefs: c.photoRefs,
         look: c.look,
         avatarRef: c.avatar?.ref,
-        sceneRefs: c.scenes.flatMap((x) => (x ? [x.ref] : [])),
+        // One entry per story scene, in order: "" for a scene that didn't paint (production paints it).
+        sceneRefs: story.scenes.map((_, i) => {
+          const s = c.scenes[i];
+          return s ? s.ref : "";
+        }),
       });
       window.location.href = url;
     } catch (e) {
@@ -1219,6 +1249,9 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
             <button onClick={startOver} className="text-sm font-bold text-muted underline">
               Start over with different photos
             </button>
+            <button onClick={deletePreview} className="text-xs text-muted underline">
+              Delete my photos and this preview
+            </button>
           </div>
         )}
 
@@ -1418,7 +1451,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
             <span className="text-sm">{consentText(childName)}</span>
           </label>
           <p className="text-sm text-muted">
-            🔒 Used only for this movie. Never shared or used to train AI. Deleted automatically within 31 days.{" "}
+            🔒 Used only for this movie, never sold or used to train AI. Deleted automatically within 31 days, or right away from the preview page.{" "}
             <Link href="/privacy" className="underline">
               Privacy
             </Link>

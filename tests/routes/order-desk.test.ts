@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MemoryKv } from "@/lib/kv";
+import type { OrderContent } from "@/lib/orders";
+
+const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 1) }));
+vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
 
 // The order desk shows children's photos and parents' emails: it must stay closed without the studio key.
 async function load(env: Record<string, string>) {
@@ -11,9 +15,24 @@ async function load(env: Record<string, string>) {
     hook: await import("@/app/api/production/hook/route"),
     cron: await import("@/app/api/cron/route"),
     studio: await import("@/lib/studio"),
+    orders: await import("@/lib/orders"),
+    kv: await import("@/lib/kv"),
   };
 }
 afterEach(() => vi.unstubAllEnvs());
+
+const content: OrderContent = {
+  story: "dino-valley",
+  offer: "single",
+  childName: "Zorbalina",
+  age: 3,
+  relationship: "Dad",
+  look: "toon",
+  email: "parent@site.test",
+  photoRefs: ["https://v3.fal.media/files/p.jpg"],
+  avatarRef: "https://v3.fal.media/files/a.jpg",
+  sceneRefs: ["https://v3.fal.media/files/s1.jpg"],
+};
 
 const get = (cookie = "") => new Request("https://site.test/api/studio/orders", { headers: cookie ? { cookie } : {} });
 
@@ -29,7 +48,7 @@ describe("order desk access (tasks 05, 06)", () => {
     expect((await desk.GET(get("tmm_studio=wrong"))).status).toBe(401);
     const ok = await desk.GET(get(`tmm_studio=${studio.studioToken("k-123")}`));
     expect(ok.status).toBe(200);
-    expect(await ok.json()).toEqual({ orders: [] });
+    expect(await ok.json()).toEqual({ orders: [], total: 0, next: null });
   });
   it("refuses actions from another site before anything else", async () => {
     const { desk, studio } = await load({ STUDIO_KEY: "k-123" });
@@ -42,6 +61,12 @@ describe("order desk access (tasks 05, 06)", () => {
     );
     expect(r.status).toBe(403);
   });
+  it("the worker's entry points check the site and the rate limit first (Codex review, stage 3)", async () => {
+    const { hook, cron } = await load({ STUDIO_KEY: "k-123", CRON_SECRET: "c-1" });
+    const evil = { origin: "https://evil.test", host: "site.test" };
+    expect((await hook.POST(new Request("https://site.test/api/production/hook?order=ord_0123456789abcdef0123&sig=x", { method: "POST", headers: evil }))).status).toBe(403);
+    expect((await cron.GET(new Request("https://site.test/api/cron", { headers: { ...evil, authorization: "Bearer c-1" } }))).status).toBe(403);
+  });
   it("the fal webhook needs the per-order signature", async () => {
     const { hook } = await load({ STUDIO_KEY: "k-123" });
     const r = await hook.POST(new Request("https://site.test/api/production/hook?order=ord_0123456789abcdef0123&sig=nope", { method: "POST" }));
@@ -53,6 +78,32 @@ describe("order desk access (tasks 05, 06)", () => {
     const withSecret = await load({ CRON_SECRET: "c-1" });
     expect((await withSecret.cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer x" } }))).status).toBe(404);
     const ok = await withSecret.cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }));
-    expect(await ok.json()).toEqual({ orders: 0, advanced: 0, emails: 0 });
+    expect(await ok.json()).toEqual({ orders: 0, advanced: 0, emails: 0, complete: true });
+  });
+
+  it("the daily worker walks every paid order, not only the newest (Codex review, stage 3)", async () => {
+    const { cron, orders, kv } = await load({ CRON_SECRET: "c-1" });
+    // 450 paid orders; the oldest still owes an email.
+    const { id } = await orders.orderForDraft("0123456789abcdef0123", content, "v1");
+    await orders.updateOrder(id, (o) => ({ ...o, status: "delivered", outbox: [{ ...orders.outboxItem("customer-paid") }] }));
+    const newer = Array.from({ length: 449 }, (_, i) => `ord_${(i + 1).toString(16).padStart(20, "0")}`);
+    await kv.kv().set("orders:paid", JSON.stringify([...newer, id]));
+    flushOutbox.mockClear();
+    const r = await cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }));
+    expect(await r.json()).toMatchObject({ orders: 450, emails: 1, complete: true });
+    expect(flushOutbox).toHaveBeenCalledWith(id);
+  });
+  it("the desk pages through paid orders, and can show every checkout", async () => {
+    const { desk, studio, orders, kv } = await load({ STUDIO_KEY: "k-123" });
+    const cookie = `tmm_studio=${studio.studioToken("k-123")}`;
+    const { id } = await orders.orderForDraft("0123456789abcdef0123", content, "v1");
+    const ids = Array.from({ length: 149 }, (_, i) => `ord_${(i + 1).toString(16).padStart(20, "0")}`);
+    await kv.kv().set("orders:paid", JSON.stringify([id, ...ids]));
+    const page = async (q: string) => (await desk.GET(new Request(`https://site.test/api/studio/orders${q}`, { headers: { cookie } }))).json();
+    const first = await page("");
+    expect(first).toMatchObject({ total: 150, next: 100 });
+    expect(first.orders[0].id).toBe(id);
+    expect(await page("?offset=100")).toMatchObject({ total: 150, next: null });
+    expect(await page("?view=all")).toMatchObject({ total: 1, next: null });
   });
 });

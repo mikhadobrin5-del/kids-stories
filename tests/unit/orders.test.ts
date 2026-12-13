@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
-import { type OrderContent, getOrder, orderForDraft, orderNumber, transition } from "@/lib/orders";
+import { type OrderContent, getOrder, indexPaidOrder, listOrderIds, orderForDraft, orderNumber, transition } from "@/lib/orders";
 
 const content: OrderContent = {
   story: "dino-valley",
@@ -60,5 +60,37 @@ describe("orders (task 04)", () => {
   });
   it("ignores malformed ids", async () => {
     expect(await getOrder("ord_../../x")).toBeNull();
+  });
+});
+
+describe("order lists (Codex review, stage 3)", () => {
+  it("an order whose first indexing failed is listed again on the next click", async () => {
+    const store = new MemoryKv();
+    let refuse = true;
+    setKvForTests({
+      shared: false,
+      get: (k) => store.get(k),
+      set: (k, v, o) => store.set(k, v, o),
+      del: (k) => store.del(k),
+      incrBy: (k, b, t) => store.incrBy(k, b, t),
+      cas: (k, e, n) => (k === "orders:index" && refuse ? Promise.reject(new Error("store down")) : store.cas(k, e, n)),
+    });
+    const { id } = await orderForDraft(draft, content, "v1"); // the order is saved even though the list write failed
+    expect((await listOrderIds("all")).ids).toEqual([]);
+    refuse = false;
+    await orderForDraft(draft, content, "v1");
+    expect((await listOrderIds("all")).ids).toEqual([id]);
+  });
+
+  it("keeps every paid order, pages through them, and adds each once", async () => {
+    const ids: string[] = [];
+    for (let i = 0; i < 2500; i++) ids.push(`ord_${i.toString(16).padStart(20, "0")}`);
+    await kv().set("orders:paid", JSON.stringify(ids.slice(1))); // a long history, built up over time
+    await indexPaidOrder(ids[0]);
+    await indexPaidOrder(ids[0]);
+    const first = await listOrderIds("paid", 0, 100);
+    expect(first.total).toBe(2500); // never trimmed, unlike the list of all checkouts
+    expect(first.ids[0]).toBe(ids[0]);
+    expect((await listOrderIds("paid", 2400, 100)).ids.at(-1)).toBe(ids[2499]);
   });
 });

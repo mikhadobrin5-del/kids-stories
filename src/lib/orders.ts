@@ -96,15 +96,25 @@ export type Order = OrderContent & {
   outbox: OutboxItem[];
   /** The full movie's jobs, runs and costs (task 05); set when the team starts production. */
   production?: Production | null;
+  /** Preview files the order was copied from (task 06): left for the preview page, removed by an erase. */
+  previewRefs?: string[];
+  /** The family's private link to the finished movie (task 06): revocable, never the file's own address. */
+  delivery?: { token: string; createdAt: string; revokedAt: string | null } | null;
+  /** Set when the child's data was erased (task 06): names, emails, photos and files are gone, the record stays. */
+  erasedAt?: string | null;
   history: { at: string; status: OrderStatus; note: string }[];
 };
 
 export const outboxItem = (kind: OutboxKind): OutboxItem => ({ kind, status: "pending", attempts: 0, leaseUntil: 0, lastError: "", sentAt: "", mail: null });
 
 const ORDER = (id: string) => `order:${id}`;
-const INDEX = "orders:index";
-const INDEX_MAX = 2000;
-const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;
+// Two lists of order ids, newest first. "all" (every checkout, capped) feeds the desk's full view. "paid" (every
+// order that was ever paid, never trimmed) is the one the worker and the desk rely on: the webhook writes it and
+// answers 500 if it can't, so Stripe retries until it is there.
+const INDEX = { all: "orders:index", paid: "orders:paid" } as const;
+const ALL_MAX = 2000;
+export type OrderView = keyof typeof INDEX;
+export const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;
 export const ORDER_ID = /^ord_[0-9a-f]{20}$/;
 export const DRAFT_ID = /^[0-9a-f-]{16,64}$/i;
 
@@ -180,7 +190,7 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
     // Create the order if it doesn't exist yet. This also heals a link whose first order write never happened
     // (a crash or a store error between the two writes): any later click creates the order for that link.
     if (await kv().cas(ORDER(id), null, JSON.stringify(fresh))) {
-      await indexOrder(id).catch((e) => console.error("order index", e)); // the studio list; the order itself is safe
+      await addToIndex("all", id).catch((e) => console.error("order index", e)); // repaired on the next click
       return fresh;
     }
     // It exists (a second click, or an earlier visit): an unpaid order takes the latest content.
@@ -189,7 +199,11 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
         ? { ...o, ...content, amountCents: OFFERS[content.offer].priceCents, consent: { version: consentVersion, at } }
         : null,
     );
-    if (r) return r.order;
+    if (r) {
+      // Every click re-checks the list, so an order whose first indexing failed is listed again.
+      await addToIndex("all", id).catch((e) => console.error("order index", e));
+      return r.order;
+    }
     await new Promise((res) => setTimeout(res, 50)); // deleted between the two calls: try again
   }
   throw new Error(`order ${id} for draft ${draftId} could not be created`);
@@ -214,18 +228,24 @@ export async function transition(
 /** Deadline for an order paid at `paidAt`. */
 export const dueFrom = (paidAt: Date) => new Date(paidAt.getTime() + MOVIE.deliveryHours * 3600_000).toISOString();
 
-/** Newest first. The studio's order list and the daily worker read it. */
-async function indexOrder(id: string): Promise<void> {
+/** Adds an order to a list (idempotent). Throws if the store keeps refusing, so callers can retry. */
+async function addToIndex(view: OrderView, id: string): Promise<void> {
   for (let i = 0; i < 8; i++) {
-    const raw = await kv().get(INDEX);
+    const raw = await kv().get(INDEX[view]);
     const ids = raw ? (JSON.parse(raw) as string[]) : [];
     if (ids.includes(id)) return;
-    if (await kv().cas(INDEX, raw, JSON.stringify([id, ...ids].slice(0, INDEX_MAX)))) return;
+    const next = [id, ...ids];
+    if (await kv().cas(INDEX[view], raw, JSON.stringify(view === "all" ? next.slice(0, ALL_MAX) : next))) return;
   }
-  throw new Error("order index: too many concurrent updates");
+  throw new Error(`order index ${view}: too many concurrent updates`);
 }
 
-export async function listOrderIds(limit = 200): Promise<string[]> {
-  const raw = await kv().get(INDEX);
-  return raw ? (JSON.parse(raw) as string[]).slice(0, limit) : [];
+/** Records a paid order in the list the worker and the desk read. Called by the webhook; throws on failure. */
+export const indexPaidOrder = (id: string) => addToIndex("paid", id);
+
+/** A page of one list, newest first, and the list's length. */
+export async function listOrderIds(view: OrderView = "paid", offset = 0, limit = 100): Promise<{ ids: string[]; total: number }> {
+  const raw = await kv().get(INDEX[view]);
+  const ids = raw ? (JSON.parse(raw) as string[]) : [];
+  return { ids: ids.slice(offset, offset + limit), total: ids.length };
 }

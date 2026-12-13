@@ -18,6 +18,8 @@ type Detail = Summary & {
   look: string;
   consent: { version: string; at: string };
   amountCents: number;
+  erasedAt: string | null;
+  delivery: { url: string; createdAt: string; revokedAt: string | null } | null;
   history: { at: string; status: string; note: string }[];
   duplicates: string[];
   outbox: { kind: string; status: string; attempts: number; lastError: string; sentAt: string }[];
@@ -32,7 +34,7 @@ type Detail = Summary & {
     qc: { ok: boolean; notes: string[] } | null;
     runs: { at: string; kind: string; shot: string; version: number; cents: number; outcome: string; error?: string }[];
     master: StepView;
-    shots: { key: string; text: string; still: string; clip: StepView; line: StepView }[];
+    shots: { key: string; text: string; still: string; paint: StepView | null; clip: StepView; line: StepView }[];
   };
 };
 
@@ -65,20 +67,47 @@ function Badge({ s }: { s: string }) {
   return <span className={`rounded-full px-2 py-0.5 text-xs font-bold ${tone}`}>{s}</span>;
 }
 
+type Page = { orders: Summary[]; total: number; next: number | null };
+
 function List() {
-  const [orders, setOrders] = useState<Summary[] | null>(null);
+  const [view, setView] = useState<"paid" | "all">("paid");
+  const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState("");
   useEffect(() => {
-    load<{ orders: Summary[] }>("/api/studio/orders").then((r) => {
-      setOrders(r.data?.orders ?? null);
+    load<Page>(`/api/studio/orders?view=${view}`).then((r) => {
+      setPage(r.data);
       setError(r.error);
     });
-  }, []);
+  }, [view]);
+  async function more() {
+    if (page?.next == null) return;
+    const r = await load<Page>(`/api/studio/orders?view=${view}&offset=${page.next}`);
+    if (r.data) setPage({ ...r.data, orders: [...page.orders, ...r.data.orders] });
+    setError(r.error);
+  }
+  const tabs = (
+    <div className="mb-3 flex gap-2 text-sm">
+      {(["paid", "all"] as const).map((v) => (
+        <button
+          key={v}
+          className={`rounded-full px-3 py-1 font-bold ${view === v ? "bg-accent text-white" : "bg-black/5"}`}
+          onClick={() => {
+            setPage(null);
+            setView(v);
+          }}
+        >
+          {v === "paid" ? "Paid orders" : "All checkouts"}
+        </button>
+      ))}
+    </div>
+  );
   if (error) return <p className="font-bold text-red-700">{error} <Link className="underline" href="/studio">Unlock the studio</Link></p>;
-  if (!orders) return <p className="text-muted">Loading…</p>;
-  if (!orders.length) return <p className="text-muted">No orders yet.</p>;
+  if (!page) return <>{tabs}<p className="text-muted">Loading…</p></>;
+  const orders = page.orders;
+  if (!orders.length) return <>{tabs}<p className="text-muted">No orders yet.</p></>;
   return (
     <div className="overflow-x-auto">
+      {tabs}
       <table className="w-full text-left text-sm">
         <thead className="text-muted">
           <tr>
@@ -109,6 +138,14 @@ function List() {
           ))}
         </tbody>
       </table>
+      <p className="mt-3 text-sm text-muted">
+        {orders.length} of {page.total}{" "}
+        {page.next != null && (
+          <button className="font-bold text-accent underline" onClick={more}>
+            Show more
+          </button>
+        )}
+      </p>
     </div>
   );
 }
@@ -174,6 +211,7 @@ function One({ id }: { id: string }) {
         </span>
       </div>
       {error && <p className="font-bold text-red-700">{error}</p>}
+      {o.erasedAt && <p className="rounded-2xl bg-black/5 p-3 font-bold">Data erased {when(o.erasedAt)}. The payment record stays.</p>}
       {o.duplicates.length > 0 && <p className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">Paid twice: refund session(s) {o.duplicates.join(", ")} in Stripe.</p>}
 
       <div className="card space-y-3 p-4">
@@ -218,7 +256,7 @@ function One({ id }: { id: string }) {
             <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "tick" })}>
               {busy ? "Working…" : "Check progress"}
             </button>
-            {[p.master, ...p.shots.flatMap((s) => [s.clip, s.line])].some((s) => s.status === "manual") && (
+            {[p.master, ...p.shots.flatMap((s) => [...(s.paint ? [s.paint] : []), s.clip, s.line])].some((s) => s.status === "manual") && (
               <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "resume" }, "Run the waiting steps again?")}>
                 Run waiting steps again
               </button>
@@ -229,6 +267,7 @@ function One({ id }: { id: string }) {
               <div key={s.key} className="flex flex-wrap items-start gap-4 border-t border-black/5 pt-3">
                 {s.still && <img src={s.still} alt={`Scene ${i + 1}`} className="h-20 rounded-lg object-cover" />}
                 <p className="w-56 text-sm">{s.text}</p>
+                {s.paint && <StepCell label="scene picture" s={s.paint} />}
                 <StepCell label="clip" s={s.clip} onRedo={() => run({ action: "redo", shot: s.key, what: "clip" }, "Make a new clip for this shot (about $0.42)?")} />
                 <StepCell label="line" s={s.line} onRedo={() => run({ action: "redo", shot: s.key, what: "line" }, "Record this line again (about $0.02)?")} />
               </div>
@@ -249,6 +288,27 @@ function One({ id }: { id: string }) {
               <button className="btn btn-primary" disabled={busy} onClick={() => run({ action: "approve" }, "Approve this master for delivery?")}>
                 Approve the movie
               </button>
+            )}
+            {["ready", "delivered"].includes(o.status) && !o.erasedAt && (
+              <div className="flex flex-wrap items-center gap-3 text-sm">
+                {o.delivery?.url ? (
+                  <>
+                    <span>
+                      Family link:{" "}
+                      <a className="font-bold underline" href={o.delivery.url} target="_blank" rel="noreferrer">
+                        {o.delivery.url.slice(0, 24)}…
+                      </a>
+                    </span>
+                    <button className="font-bold text-red-700 underline" disabled={busy} onClick={() => run({ action: "revoke" }, "Turn this link off? The family will need a new one.")}>
+                      Revoke link
+                    </button>
+                  </>
+                ) : (
+                  <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "link" })}>
+                    {o.delivery?.revokedAt ? "Make a new family link" : "Make the family link"}
+                  </button>
+                )}
+              </div>
             )}
           </div>
           <details>
@@ -271,6 +331,20 @@ function One({ id }: { id: string }) {
             {m.kind} <Badge s={m.status} /> {m.attempts > 0 && `· ${m.attempts} tries`} {m.lastError && <span className="text-red-700">· {m.lastError}</span>}
           </p>
         ))}
+        {!o.erasedAt && (
+          <button
+            className="mt-2 text-sm font-bold text-red-700 underline"
+            disabled={busy}
+            onClick={() =>
+              run(
+                { action: "erase", note: "requested by the family" },
+                `Erase ${o.child}'s photos, scenes, movie files, name and email for good? The payment record stays. This can't be undone.`,
+              )
+            }
+          >
+            Erase this family&apos;s data
+          </button>
+        )}
         <p className="pt-2 font-bold">History</p>
         {o.history.map((h, i) => (
           <p key={i} className="text-muted">

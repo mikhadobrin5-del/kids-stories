@@ -1,6 +1,6 @@
 import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
-import { VIDEO_MODEL, VOICE_MODEL, falClient, firstAudioUrl, firstVideoUrl } from "@/lib/ai";
+import { IMAGE_MODEL, VIDEO_MODEL, VOICE_MODEL, falClient, firstAudioUrl, firstImageUrl, firstVideoUrl } from "@/lib/ai";
 import type { JobKind, MediaInfo, Provider } from "@/lib/production";
 import { keepOrderFile, toUrl } from "@/lib/storage";
 
@@ -8,7 +8,7 @@ import { keepOrderFile, toUrl } from "@/lib/storage";
 
 export const COMPOSE_MODEL = process.env.FAL_COMPOSE_MODEL || "fal-ai/ffmpeg-api/compose";
 export const METADATA_MODEL = "fal-ai/ffmpeg-api/metadata";
-const MODEL: Record<JobKind, string> = { clip: VIDEO_MODEL, line: VOICE_MODEL, master: COMPOSE_MODEL };
+const MODEL: Record<JobKind, string> = { still: IMAGE_MODEL, clip: VIDEO_MODEL, line: VOICE_MODEL, master: COMPOSE_MODEL };
 
 /** Signature for the webhook URL, so only fal (which got the URL from us) can nudge the worker for an order. */
 function hookSig(orderId: string): string | null {
@@ -31,6 +31,7 @@ export function hookValid(orderId: string, sig: string): boolean {
 }
 
 function resultUrl(kind: JobKind, data: unknown): string | null {
+  if (kind === "still") return firstImageUrl(data);
   if (kind === "clip") return firstVideoUrl(data);
   if (kind === "line") return firstAudioUrl(data);
   const v = (data as { video_url?: unknown }).video_url;

@@ -27,6 +27,7 @@ progress (the "draft") lives in the browser's `localStorage`.
 | `/create/[story]` | The preview wizard (`src/components/Wizard.tsx`) for one story. `?studio=1` shows the team's studio tools |
 | `/success` | After Stripe Checkout, or `?order=`. Shows the order's status from our store (never confirms payment itself) |
 | `/studio`, `/studio/orders` | Studio key login; the team's order desk (`src/components/OrderDesk.tsx`, task 05) |
+| `/watch?t=` | The family's private movie page (task 06): plays and downloads through `/api/watch`; not indexed |
 | `/privacy`, `/terms` | Legal pages (`src/components/LegalPage.tsx`) |
 | `/opengraph-image` | Generated social card |
 
@@ -50,9 +51,11 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
 | `/api/checkout` | Creates or resumes the order for this draft and its Checkout Session, only while sales are open (else 503) | — | checkout 30 |
 | `/api/stripe/webhook` | Verifies, de-duplicates and applies Checkout events to the order (see "Orders and payments") | — | — |
-| `/api/studio/orders` | `GET` list / `?id=` one order with signed file links; `POST` start, tick, redo, resume, approve (studio key required) | production cap | api 300 |
-| `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | — |
-| `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): advances orders in production, retries owed emails | — | — |
+| `/api/studio/orders` | `GET` paid orders (`?view=all` every checkout, `?offset=` pages of 100) / `?id=` one order with signed file links; `POST` start, tick, redo, resume, approve, link, revoke, erase (studio key required) | production cap | api 300 |
+| `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | worker 600 |
+| `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): walks every paid order, advances production, retries owed emails | — | worker 600 |
+| `/api/watch` (GET) | `?t=<token>`: 302 to a 10-minute signed address of the approved movie (`&download=1` as a file); 404 once revoked or erased | — | — |
+| `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files) | — | api 300 |
 
 ### Spend control (task 01)
 
@@ -117,16 +120,36 @@ A studio film is about $3 (6 × $0.42 shots + stills + voice); video is ~85 % of
 | Data | Where it lives | Retention |
 | --- | --- | --- |
 | Draft (name, age, email, refs, job ids) | Browser `localStorage` | 7 days, cleared after a paid order |
-| Original photos | B2 `photos/<uuid>.jpg` (private) or fal storage | B2 lifecycle rule; fal upload `expiresIn: 30d` |
-| Generated stills, clips, audio | B2 `previews/<job id>.<ext>` or the fal result URL | B2 lifecycle; fal `expiresIn: 30d` (`falRun`), story music `never` |
-| Order (child's name, age, email, refs, consent, status history) | Upstash Redis `order:<id>` | No expiry yet (retention is task 06) |
+| Original photos | B2 `photos/<uuid>.jpg` (private) or fal storage | B2 lifecycle rule (31 days); fal upload `expiresIn: 30d`; the family can erase them at once |
+| Generated stills, clips, audio | B2 `previews/<job id>.<ext>` or the fal result URL | B2 lifecycle (31 days); fal `expiresIn: 30d` (`falRun`), story music `never` |
+| A paid order's files (photos, portrait, scenes, clips, lines, master) | B2 `orders/<order id>/<name>.<ext>` (copied from the preview right after payment) | Up to 12 months (lifecycle rule to add, see TASKS 06); erased with the order |
+| Order (child's name, age, email, refs, consent, status history) | Upstash Redis `order:<id>` | Personal fields scrubbed by an erase; the record stays for accounting |
+| Order lists | Upstash Redis `orders:paid` (every paid order, never trimmed), `orders:index` (every checkout, newest 2000) | — |
+| Movie links | Upstash Redis `delivery:<token>` → order id | Until revoked or erased |
 | Draft → order link, processed Stripe events, sent-email markers | Upstash Redis | 90 days / 30 days / 400 days |
 
 Asset references between browser and server are `b2:<key>` (signed URLs on demand, never B2 credentials in the
 browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
 
-**Gap 06 / R8:** B2 is not configured in Vercel today, so every photo and result is a public `fal.media` URL.
-Consent version is not stored, there is no deletion path, and the Privacy page lists providers "for example".
+### One policy for a family's data (task 06, `src/lib/privacy.ts`)
+
+- **Before an order**: photos and previews live under `photos/` and `previews/` (31-day lifecycle) or at fal (30-day
+  expiry). "Delete my photos and this preview" (`/api/erase`) removes every stored version of the draft's files at
+  once. Only preview references are accepted; their random names are the proof of ownership.
+- **After payment** the webhook copies the photos, portrait and scenes into `orders/<order id>/` (server-side copy) and
+  remembers the originals in `previewRefs`; production starts only from the order's own copies (`secureOrderFiles`).
+- **Erase** (order desk, after a parent's request): expires an open checkout page, removes every stored version of the
+  order's files (folder `orders/<id>/` and the preview originals), scrubs name, age, email, files and texts from the
+  record, revokes the movie link, deletes the draft link and stops production. Kept: id, amounts, Stripe ids, status
+  history (accounting). Copies at fal can't be deleted by us; they expire within 30 days (the erase reports how many).
+- **The movie** is reachable only through `/watch?t=<token>` (24 random bytes): each view gets a 10-minute signed
+  address, so revoking the link (order desk) stops it at once. The file's own address is never handed out.
+- **Real money needs private storage**: the sales gate stays closed (`no_private_storage`) with live Stripe keys and
+  no B2. Sandbox testing works without it.
+- **Analytics**: none yet (task 08); child identifiers must never reach it.
+
+**Still open (TASKS 06):** B2 keys in Vercel; the B2 lifecycle rule for `orders/` (12 months); fal early deletion
+(`X-Fal-Store-IO` / object lifecycle headers, untested); legal review of the wording (COPPA, PIPEDA).
 
 ## Orders and payments (task 04)
 
@@ -192,11 +215,14 @@ order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/
 - **Worker** (`advance()` in `src/lib/production.ts`): idempotent, run by the order desk ("Check progress"), by fal's
   webhook (`/api/production/hook?order=&sig=`, HMAC of the order id with `STUDIO_KEY`; only a nudge, results are
   always read from fal) and by the daily cron (`/api/cron`, `CRON_SECRET`, `vercel.json`).
+- **Scenes are positional**: `order.sceneRefs[i]` is story scene `i`, `""` when its preview picture failed. Such a
+  shot gets a `still` job (the same Nano Banana request as the preview) before its clip; the painted picture takes
+  the same place in the order. A list whose length doesn't match the story is refused, never guessed.
 - **Jobs** per order × shot × version, stored on the order (`order.production`): `todo → running → done`, or
   `retry` (two retries after 1 and 5 minutes) and then `manual` (a person decides). A step is claimed with
   compare-and-set before it is submitted, so parallel workers never submit it twice; a claim whose submission was never
   recorded is retried after 2 minutes. A result from an older version is ignored.
-- **Costs**: every submission is a run with its estimated cost (clip $0.42, line $0.02, master $0.05); refused
+- **Costs**: every submission is a run with its estimated cost (still $0.04, clip $0.42, line $0.02, master $0.05); refused
   submissions are not charged. Past `PRODUCTION_CAP_USD` (default $8 per order) nothing is submitted without a person.
   fal calls carry tags `kind`, `order` (opaque id) and `env`, so fal's usage page shows the real bill per order.
 - **Master**: clips back to back (10 s each), each line 0.5 s into its shot, the story's pinned soundtrack under all.
@@ -205,8 +231,11 @@ order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/
 - **Files**: results are kept under `orders/<order id>/` in B2 (`keepOrderFile`) when B2 is configured, otherwise at
   fal (30 days). Order files are never accepted from a browser (`isRef` rejects them) and never served by `/api/media`.
 - **Order desk** (`/studio/orders`, `/api/studio/orders`): needs `STUDIO_KEY` and the studio cookie, and stays closed
-  when `STUDIO_KEY` is missing (it shows children's photos and parents' emails). Orders are listed from
-  `orders:index` in the store (newest first).
+  when `STUDIO_KEY` is missing (it shows children's photos and parents' emails). It lists `orders:paid` (every paid
+  order, written by the webhook, which answers 500 until it is written so Stripe retries) page by page; "All
+  checkouts" lists `orders:index`, which every checkout click re-checks.
+- **Daily cron** walks every page of `orders:paid` (4-minute budget, logs if it stops early). The hook and the cron
+  call `guard(request, "worker")` before anything else, as every paid entry point does.
 
 ## Environment variables
 

@@ -43,7 +43,7 @@ const FAQ = [
     : []),
   [
     "Is my child's photo safe?",
-    "Yes. It's used only to make your child's preview and movie. We never sell or share it, never publish it, and never use it to train AI. The photo is deleted automatically within 31 days, or sooner if you ask.",
+    "Yes. It's used only to make your child's preview and movie, and shared only with the services that make it. We never sell or publish it and don't use it to train AI. Preview photos are deleted automatically within 31 days, and you can delete them yourself at any time on the preview page. If you order, they're kept with your movie for up to 12 months unless you ask us to erase them sooner.",
   ],
 ] as const;
 
@@ -239,8 +239,8 @@ export default function Home() {
           <div>
             <h2 className="font-display text-2xl font-bold sm:text-3xl">Your child&apos;s photo stays private</h2>
             <ul className="mt-4 grid gap-3 text-muted sm:grid-cols-3">
-              <li>🔒 Used only to make your child&apos;s movie. Never shared, never sold, never used to train AI.</li>
-              <li>🗑️ Deleted automatically within 31 days. Want it gone sooner? Just email us.</li>
+              <li>🔒 Used only to make your child&apos;s movie and shared only with the services that make it. Never sold, never published, not used to train AI.</li>
+              <li>🗑️ Preview photos are deleted automatically within 31 days, or right away from the preview page. Ordered movies are kept up to 12 months, or erased sooner on request.</li>
               <li>👪 Only a parent, grandparent or guardian, or someone with their permission, may upload.</li>
             </ul>
             <Link href="/privacy" className="mt-4 inline-block font-bold text-accent underline">

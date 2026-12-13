@@ -1,5 +1,5 @@
 import "server-only";
-import { clipPrompt, parseLook } from "@/lib/ai";
+import { clipPrompt, parseLook, scenePrompt } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
 import { type Order, type OrderStatus, getOrder, updateOrder } from "@/lib/orders";
 import { type Lang, getStory, personalize } from "@/lib/stories";
@@ -12,6 +12,7 @@ import { VOICES } from "@/lib/voices";
 //                                  └── redo a shot or a line (new version, no new purchase)
 //
 // Every shot is a 10-second clip animated from the scene the family approved, plus one narrated line.
+// A scene whose preview picture failed is painted first (a "still" job), as the preview page promised.
 // When all are done, the master is composed (clips back to back, the lines over them, the story's music
 // under everything) and checked (container, codecs, length) before the team watches it.
 //
@@ -22,7 +23,7 @@ import { VOICES } from "@/lib/voices";
 // Every submission is recorded as a run with its estimated cost; past the per-order cap nothing more is
 // submitted without a person.
 
-export type JobKind = "clip" | "line" | "master";
+export type JobKind = "still" | "clip" | "line" | "master";
 export type StepStatus = "todo" | "running" | "retry" | "done" | "manual";
 
 export type Step = {
@@ -38,7 +39,11 @@ export type Step = {
   error: string;
 };
 
-export type Shot = { key: string; still: string; text: string; clip: Step; line: Step };
+/**
+ * One scene of the movie, in the story's order (shot i is story scene i). `paint` exists only when the order had no
+ * picture for the scene: the still is painted first, and the clip waits for it.
+ */
+export type Shot = { key: string; still: string; text: string; paint?: Step | null; clip: Step; line: Step };
 
 export type Run = {
   at: string;
@@ -71,7 +76,7 @@ export const MAX_TRIES = 3; // the first try and two retries
 export const RETRY_DELAY_MS = [60_000, 5 * 60_000];
 /** A claimed step whose submission never got recorded (the worker died) is retried after this. */
 export const CLAIM_TIMEOUT_MS = 2 * 60_000;
-export const COST: Record<JobKind, number> = { clip: COST_CENTS.clip10, line: COST_CENTS.voiceLine, master: 5 };
+export const COST: Record<JobKind, number> = { still: COST_CENTS.image, clip: COST_CENTS.clip10, line: COST_CENTS.voiceLine, master: 5 };
 export const capCents = () => Math.round(Number(process.env.PRODUCTION_CAP_USD || 8) * 100);
 
 /** What the worker needs from the outside world. The real one talks to fal and storage; tests pass a fake. */
@@ -79,7 +84,7 @@ export interface Provider {
   submit(kind: JobKind, input: Record<string, unknown>, tags: Record<string, string>): Promise<string>;
   check(kind: JobKind, requestId: string): Promise<{ state: "pending" } | { state: "done"; url: string } | { state: "failed"; error: string; transient: boolean }>;
   /** Copies a finished result to where the order keeps its files; returns its reference. */
-  keep(orderId: string, name: string, url: string, ext: "mp4" | "mp3"): Promise<string>;
+  keep(orderId: string, name: string, url: string, ext: "jpg" | "mp4" | "mp3"): Promise<string>;
   /** A URL the provider can fetch, for a reference. */
   url(ref: string): Promise<string>;
   inspect(url: string): Promise<MediaInfo>;
@@ -99,19 +104,27 @@ const step = (version = 1): Step => ({ status: "todo", version, attempts: 0, req
 
 export const ACTIVE: ReadonlySet<OrderStatus> = new Set(["queued", "rendering"]);
 
-/** Starts production of a paid order: one shot per scene the family approved. */
+/** Starts production of a paid order: one shot per scene of the story, painting the ones the preview missed. */
 export async function startProduction(orderId: string, opts: { lang?: Lang; voice?: string } = {}): Promise<{ ok: boolean; error?: string }> {
   const order = await getOrder(orderId);
   if (!order) return { ok: false, error: "no such order" };
+  if (order.erasedAt) return { ok: false, error: "this order's data was erased" };
   const story = getStory(order.story);
   if (!story) return { ok: false, error: "unknown story" };
   const lang: Lang = opts.lang === "ru" ? "ru" : "en";
   const voice = VOICES.find((v) => v === opts.voice) ?? VOICES[0];
-  const shots: Shot[] = order.sceneRefs.slice(0, story.scenes.length).map((still, i) => {
-    const sc = story.scenes[i];
-    return { key: sc.key, still, text: personalize(lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption, order.childName), clip: step(), line: step() };
+  // Scenes are positional: picture i belongs to story scene i ("" = not painted yet). A list of another length
+  // can't be matched to the story safely, so it is refused rather than guessed.
+  if (order.sceneRefs.length !== story.scenes.length) {
+    return { ok: false, error: `the order has ${order.sceneRefs.length} scene pictures, the story has ${story.scenes.length}` };
+  }
+  if (!order.avatarRef) return { ok: false, error: "the order has no portrait" };
+  const shots: Shot[] = story.scenes.map((sc, i) => {
+    const still = order.sceneRefs[i] ?? "";
+    const text = personalize(lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption, order.childName);
+    return { key: sc.key, still, text, paint: still ? null : step(), clip: step(), line: step() };
   });
-  if (!shots.length) return { ok: false, error: "the order has no approved scenes" };
+  const toPaint = shots.filter((s) => s.paint).length;
   const at = new Date().toISOString();
   const r = await updateOrder(orderId, (o) =>
     o.status !== "paid"
@@ -120,7 +133,10 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
           ...o,
           status: "queued",
           production: { startedAt: at, lang, voice, shots, master: step(), qc: null, costCents: 0, runs: [] },
-          history: [...o.history, { at, status: "queued", note: `production started (${shots.length} shots, ${lang}, ${voice})` }],
+          history: [
+            ...o.history,
+            { at, status: "queued", note: `production started (${shots.length} shots${toPaint ? `, ${toPaint} to paint` : ""}, ${lang}, ${voice})` },
+          ],
         },
   );
   return r?.changed ? { ok: true } : { ok: false, error: `order is ${r?.order.status ?? "missing"}, not paid` };
@@ -178,6 +194,7 @@ type Ref = { kind: JobKind; shot: string; step: Step };
 function allSteps(p: Production): Ref[] {
   return [
     ...p.shots.flatMap((s) => [
+      ...(s.paint ? [{ kind: "still" as const, shot: s.key, step: s.paint }] : []),
       { kind: "clip" as const, shot: s.key, step: s.clip },
       { kind: "line" as const, shot: s.key, step: s.line },
     ]),
@@ -189,7 +206,8 @@ function find(p: Production | null | undefined, kind: JobKind, shot: string): St
   if (!p) return null;
   if (kind === "master") return p.master;
   const s = p.shots.find((x) => x.key === shot);
-  return s ? s[kind] : null;
+  if (!s) return null;
+  return kind === "still" ? (s.paint ?? null) : s[kind];
 }
 
 /** The compose request: clips back to back, each narrated line half a second into its shot, music under all. */
@@ -216,8 +234,22 @@ export function qcVerdict(m: MediaInfo, shots: number): Qc {
   return { ok: notes.length === 0, notes };
 }
 
-function inputFor(order: Order, p: Production, kind: JobKind, shot: Shot | null, urls: { still?: string; clips?: string[]; lines?: string[]; music?: string | null }) {
+type Urls = { still?: string; portrait?: string; photos?: string[]; clips?: string[]; lines?: string[]; music?: string | null };
+
+function inputFor(order: Order, p: Production, kind: JobKind, shot: Shot | null, urls: Urls) {
   const story = getStory(order.story);
+  if (kind === "still" && shot && story) {
+    // The same request the preview makes for a scene (portrait + photos, the story's outfit, the child's age).
+    const scene = story.scenes.find((s) => s.key === shot.key);
+    const photos = urls.photos ?? [];
+    return {
+      prompt: scenePrompt(scene?.prompt ?? "", story.outfit, parseLook(order.look), photos.length, order.age),
+      image_urls: [urls.portrait, ...photos],
+      aspect_ratio: "21:9",
+      num_images: 1,
+      output_format: "jpeg",
+    };
+  }
   if (kind === "clip" && shot) {
     const scene = story?.scenes.find((s) => s.key === shot.key);
     return { prompt: clipPrompt(scene?.prompt ?? "", parseLook(order.look), order.age), image_url: urls.still, duration: "10" };
@@ -263,7 +295,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
   const did: string[] = [];
   const order = await getOrder(orderId);
   const p = order?.production;
-  if (!order || !p || !ACTIVE.has(order.status)) return did;
+  if (!order || !p || !ACTIVE.has(order.status) || order.erasedAt) return did;
 
   // 1. Collect finished work.
   for (const { kind, shot, step: s } of allSteps(p)) {
@@ -292,7 +324,8 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       let ref: string;
       let qc: Qc | null = null;
       try {
-        ref = await provider.keep(order.id, kind === "master" ? `master-v${s.version}` : `${kind}-${shot}-v${s.version}`, result.url, kind === "line" ? "mp3" : "mp4");
+        const ext = kind === "line" ? "mp3" : kind === "still" ? "jpg" : "mp4";
+        ref = await provider.keep(order.id, kind === "master" ? `master-v${s.version}` : `${kind}-${shot}-v${s.version}`, result.url, ext);
         if (kind === "master") qc = qcVerdict(await provider.inspect(result.url), p.shots.length);
       } catch (e) {
         did.push(`${kind} ${shot}: keep failed (${(e as Error).message})`);
@@ -303,6 +336,12 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         if (x.status !== "running" || x.requestId !== requestId) return false;
         Object.assign(x, { status: "done", ref, error: "" });
         pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId, cents: 0, outcome: "done" });
+        if (kind === "still") {
+          // The painted scene becomes the shot's picture and the order's scene picture (same position).
+          const i = pp.shots.findIndex((z) => z.key === shot);
+          pp.shots[i].still = ref;
+          o.sceneRefs[i] = ref;
+        }
         if (kind === "master") {
           pp.qc = qc;
           o.status = "review";
@@ -326,17 +365,20 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
   // 2. Submit what is due: every clip and line, then the master once all of them are done.
   const fresh = await getOrder(orderId);
   const fp = fresh?.production;
-  if (!fresh || !fp || !ACTIVE.has(fresh.status)) return did;
+  if (!fresh || !fp || !ACTIVE.has(fresh.status) || fresh.erasedAt) return did;
   const shotsDone = fp.shots.every((s) => s.clip.status === "done" && s.line.status === "done");
   const story = getStory(fresh.story);
   for (const { kind, shot, step: s } of allSteps(fp)) {
     const due = s.status === "todo" || (s.status === "retry" && s.at <= now);
     if (!due || (kind === "master" && !shotsDone)) continue;
     const sh = fp.shots.find((x) => x.key === shot) ?? null;
+    if (kind === "clip" && !sh?.still) continue; // its scene is still being painted
     let input: Record<string, unknown>;
     try {
       input = inputFor(fresh, fp, kind, sh, {
         still: kind === "clip" && sh ? await provider.url(sh.still) : undefined,
+        portrait: kind === "still" ? await provider.url(fresh.avatarRef) : undefined,
+        photos: kind === "still" ? await Promise.all(fresh.photoRefs.map((r) => provider.url(r))) : undefined,
         clips: kind === "master" ? await Promise.all(fp.shots.map((x) => provider.url(x.clip.ref))) : undefined,
         lines: kind === "master" ? await Promise.all(fp.shots.map((x) => provider.url(x.line.ref))) : undefined,
         music: kind === "master" ? (story?.music?.url ?? null) : undefined,

@@ -25,6 +25,7 @@ export const LIMITS = {
   checkout: 30,
   studioLogin: 10, // guesses at the studio key
   api: 300, // every paid endpoint, checked before the request body is even read
+  worker: 600, // production worker nudges (fal webhooks, the daily cron): about 15 per order
 } as const;
 
 function clientIp(request: Request): string {

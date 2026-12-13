@@ -2,7 +2,8 @@ import { after } from "next/server";
 import type Stripe from "stripe";
 import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
-import { type Order, PAID, dueFrom, getOrder, outboxItem, transition, updateOrder } from "@/lib/orders";
+import { type Order, PAID, dueFrom, getOrder, indexPaidOrder, outboxItem, transition, updateOrder } from "@/lib/orders";
+import { secureOrderFiles } from "@/lib/privacy";
 import { liveMode } from "@/lib/sales";
 import { stripe } from "@/lib/stripe";
 
@@ -146,7 +147,20 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
     );
     if (dup?.changed) console.error(`order ${order.id}: duplicate payment by session ${s.id}`);
   }
-  runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
+  // The worker and the desk find paid orders through this list. If it can't be written, the event fails (500) and
+  // Stripe retries it; the retry finds the order already paid and writes the list again.
+  await indexPaidOrder(order.id);
+  if (r.moved && r.order?.erasedAt) {
+    // The family's data was erased while a checkout page was still open (erasing closes it, so this is a race).
+    console.error(`order ${order.id}: paid after its data was erased`);
+    await updateOrder(order.id, (o) => ({ ...o, history: [...o.history, { at: at.toISOString(), status: o.status, note: "PAID AFTER ERASE: refund it" }] }));
+  }
+  runAfterResponse(async () => {
+    // Paid: the order's files move to its own folder now, before the 31-day preview cleanup or a "Delete my
+    // photos" click can remove them. A failure here is retried when the team starts production.
+    if (r.moved) await secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e));
+    await flushOutbox(order.id);
+  });
   return ok({ order: order.id, paid: r.moved });
 }
 

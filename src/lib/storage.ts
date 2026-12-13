@@ -1,5 +1,5 @@
 import "server-only";
-import { GetObjectCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { falClient, isFalUrl } from "@/lib/ai";
 
@@ -11,7 +11,7 @@ import { falClient, isFalUrl } from "@/lib/ai";
 const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3)$/;
 // A paid order's files. Never accepted from a browser (isRef rejects them): only the server makes and reads them.
 const ORDER_KEY = /^orders\/ord_[0-9a-f]{20}\/[a-z0-9-]{1,60}\.(jpg|png|webp|mp4|mp3)$/;
-export const isOrderRef = (ref: unknown): ref is string => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
+export const isOrderRef = (ref: unknown): boolean => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
 
 let s3: S3Client | null = null;
 function b2(): { client: S3Client; bucket: string } | null {
@@ -80,14 +80,65 @@ export async function keepOrderFile(orderId: string, name: string, url: string, 
   return put(key, new Uint8Array(await r.arrayBuffer()), TYPES[ext]);
 }
 
-/** A URL that fal (or a browser, or an email) can fetch. B2 objects get a signed URL. */
-export async function toUrl(ref: string, seconds = 3600): Promise<string> {
+/** A URL that fal (or a browser, or an email) can fetch. B2 objects get a signed URL (optionally as a download). */
+export async function toUrl(ref: string, seconds = 3600, downloadAs?: string): Promise<string> {
   if (!ref.startsWith("b2:")) return ref;
   const store = b2();
   if (!store) throw new Error("B2 is not configured");
-  return getSignedUrl(store.client, new GetObjectCommand({ Bucket: store.bucket, Key: ref.slice(3) }), {
+  const disposition = downloadAs ? `attachment; filename="${downloadAs.replace(/[^\w. -]/g, "")}"` : undefined;
+  return getSignedUrl(store.client, new GetObjectCommand({ Bucket: store.bucket, Key: ref.slice(3), ResponseContentDisposition: disposition }), {
     expiresIn: Math.min(seconds, 7 * 24 * 3600),
   });
+}
+
+/**
+ * Copies a file into a paid order's folder (orders/<order id>/<name>.<ext>), so it outlives the 31-day preview
+ * lifecycle and is removed with the order. Inside B2 it is a server-side copy. Without B2 the reference is kept.
+ */
+export async function copyIntoOrder(orderId: string, name: string, ref: string): Promise<string> {
+  const store = b2();
+  if (!store || isOrderRef(ref)) return ref;
+  const ext = ref.startsWith("b2:") ? (ref.split(".").pop() as "jpg") : extFromUrl(ref, "jpg");
+  if (!ref.startsWith("b2:")) return keepOrderFile(orderId, name, ref, ext);
+  const key = `orders/${orderId}/${name}.${ext}`;
+  if (!ORDER_KEY.test(key)) throw new Error(`bad order file name: ${key}`);
+  await store.client.send(new CopyObjectCommand({ Bucket: store.bucket, Key: key, CopySource: `${store.bucket}/${ref.slice(3)}` }));
+  return `b2:${key}`;
+}
+
+/** Keys we may erase: a single preview, photo or order file, or a whole order folder (prefix). */
+const ERASABLE_PREFIX = /^orders\/ord_[0-9a-f]{20}\/$/;
+
+/**
+ * Removes files for good: every stored version and delete marker (B2 keeps old versions unless they are removed
+ * by version id). Takes b2 references and/or an order folder prefix. Returns how many versions were removed.
+ */
+export async function eraseStored(refs: string[], prefix?: string): Promise<number> {
+  const store = b2();
+  if (!store) return 0;
+  const targets: { prefix: string; exact: boolean }[] = refs
+    .filter((r) => r.startsWith("b2:") && (KEY.test(r.slice(3)) || ORDER_KEY.test(r.slice(3))))
+    .map((r) => ({ prefix: r.slice(3), exact: true }));
+  if (prefix) {
+    if (!ERASABLE_PREFIX.test(prefix)) throw new Error(`refusing to erase ${prefix}`);
+    targets.push({ prefix, exact: false });
+  }
+  let removed = 0;
+  for (const t of targets) {
+    let KeyMarker: string | undefined;
+    let VersionIdMarker: string | undefined;
+    do {
+      const r = await store.client.send(new ListObjectVersionsCommand({ Bucket: store.bucket, Prefix: t.prefix, KeyMarker, VersionIdMarker }));
+      const all = [...(r.Versions ?? []), ...(r.DeleteMarkers ?? [])].filter((v) => v.Key && (!t.exact || v.Key === t.prefix));
+      for (const v of all) {
+        await store.client.send(new DeleteObjectCommand({ Bucket: store.bucket, Key: v.Key, VersionId: v.VersionId }));
+        removed++;
+      }
+      KeyMarker = r.IsTruncated ? r.NextKeyMarker : undefined;
+      VersionIdMarker = r.IsTruncated ? r.NextVersionIdMarker : undefined;
+    } while (KeyMarker);
+  }
+  return removed;
 }
 
 export function extFromUrl(url: string, fallback: "jpg" | "mp4"): "jpg" | "png" | "webp" | "mp4" {

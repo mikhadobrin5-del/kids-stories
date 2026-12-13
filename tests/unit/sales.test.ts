@@ -31,6 +31,13 @@ describe("sales gate (tasks 01, 04)", () => {
   it("opens when everything is in place", () => {
     expect(sales(env(OPEN), support)).toEqual({ open: true });
   });
+  it("takes real money only with private storage for the movies (task 06)", () => {
+    const live = { ...OPEN, STRIPE_SECRET_KEY: "sk_live_x" };
+    expect(sales(env(live), support)).toEqual({ open: false, reason: "no_private_storage" });
+    const b2 = { B2_KEY_ID: "k", B2_APPLICATION_KEY: "s", B2_BUCKET: "b", B2_ENDPOINT: "s3.us-east-005.backblazeb2.com" };
+    expect(sales(env({ ...live, ...b2 }), support)).toEqual({ open: true });
+    expect(sales(env(OPEN), support)).toEqual({ open: true }); // Sandbox: provider URLs are fine for testing
+  });
   it("knows live keys from Sandbox keys", () => {
     expect(liveMode(env({ STRIPE_SECRET_KEY: "sk_test_x" }))).toBe(false);
     expect(liveMode(env({ STRIPE_SECRET_KEY: "rk_live_x" }))).toBe(true);

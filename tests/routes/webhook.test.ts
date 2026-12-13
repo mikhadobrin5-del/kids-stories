@@ -1,10 +1,12 @@
 import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Kv, MemoryKv, setKvForTests } from "@/lib/kv";
-import { type OrderContent, getOrder, orderForDraft, updateOrder } from "@/lib/orders";
+import { type OrderContent, getOrder, listOrderIds, orderForDraft, updateOrder } from "@/lib/orders";
 
 const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 0) }));
 vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
+const { secureOrderFiles } = vi.hoisted(() => ({ secureOrderFiles: vi.fn(async () => undefined) }));
+vi.mock("@/lib/privacy", () => ({ secureOrderFiles }));
 
 import { POST } from "@/app/api/stripe/webhook/route";
 
@@ -63,6 +65,7 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
   flushOutbox.mockClear();
+  secureOrderFiles.mockClear();
 });
 
 const status = async () => (await getOrder(orderId))?.status;
@@ -87,6 +90,49 @@ describe("Stripe webhook (task 04, Q05)", () => {
     expect(Date.parse(o!.dueAt!) - Date.parse(o!.paidAt!)).toBe(48 * 3600_000);
     expect(await owed()).toEqual(["studio-new-order", "customer-paid"]);
     expect(flushOutbox).toHaveBeenCalledWith(orderId);
+  });
+
+  it("lists the paid order for the worker and the desk; if that fails, Stripe retries until it is listed (Codex review, stage 3)", async () => {
+    const e = event("checkout.session.completed", session());
+    setKvForTests({
+      shared: true,
+      get: (k: string) => store.get(k),
+      set: store.set.bind(store),
+      incrBy: store.incrBy.bind(store),
+      del: store.del.bind(store),
+      cas: (k: string, x: string | null, y: string) => (k === "orders:paid" ? Promise.reject(new Error("down")) : store.cas(k, x, y)),
+    });
+    expect((await send(e)).status).toBe(500);
+    expect(await status()).toBe("paid"); // the payment itself is recorded
+    setKvForTests(store);
+    expect((await send(e)).status).toBe(200);
+    expect((await listOrderIds("paid")).ids).toEqual([orderId]);
+  });
+
+  it("moves the order's files into its own folder right after payment, once (task 06)", async () => {
+    const e = event("checkout.session.completed", session());
+    await send(e);
+    await send(event("checkout.session.async_payment_succeeded", session()));
+    await flush();
+    expect(secureOrderFiles).toHaveBeenCalledTimes(1);
+    expect(secureOrderFiles).toHaveBeenCalledWith(orderId);
+  });
+
+  it("a failure to move the files doesn't fail the payment, and the emails still go (task 06)", async () => {
+    secureOrderFiles.mockRejectedValueOnce(new Error("B2 down"));
+    const r = await send(event("checkout.session.completed", session()));
+    await flush();
+    expect(r.status).toBe(200);
+    expect(await status()).toBe("paid");
+    expect(flushOutbox).toHaveBeenCalledWith(orderId);
+  });
+
+  it("a payment that lands after the family's data was erased is flagged for a refund (task 06)", async () => {
+    await updateOrder(orderId, (o) => ({ ...o, erasedAt: "2026-12-13T00:00:00.000Z" }));
+    await send(event("checkout.session.completed", session()));
+    const o = await getOrder(orderId);
+    expect(o?.status).toBe("paid");
+    expect(o?.history.at(-1)?.note).toBe("PAID AFTER ERASE: refund it");
   });
 
   it("a repeated event is a no-op", async () => {

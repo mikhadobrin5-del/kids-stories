@@ -1,13 +1,18 @@
 import { timingSafeEqual } from "node:crypto";
 import { falProvider } from "@/lib/fal-provider";
 import { flushOutbox } from "@/lib/fulfil";
+import { guard } from "@/lib/guard";
 import { getOrder, listOrderIds } from "@/lib/orders";
 import { ACTIVE, advance } from "@/lib/production";
 
 export const maxDuration = 300;
+const PAGE = 200;
+/** Leaves time to answer before Vercel stops the function. */
+const BUDGET_MS = 240_000;
 
 // Daily safety net (vercel.json): moves every order in production forward and retries owed emails, in case a
 // webhook or a page visit that would have done it never came. Vercel sends "Authorization: Bearer $CRON_SECRET".
+// It walks every paid order (only paid orders have work or emails), page by page, not just the newest ones.
 function authorized(request: Request): boolean {
   // The header is read first on purpose: touching the request keeps this handler from being prerendered at build
   // time (with Cache Components a GET handler that reads nothing from the request would be frozen as a static 404).
@@ -20,21 +25,35 @@ function authorized(request: Request): boolean {
 
 export async function GET(request: Request) {
   if (!authorized(request)) return new Response("Not found", { status: 404 });
-  const ids = await listOrderIds(500);
+  const refused = guard(request, "worker"); // the worker spends money: rate limit as for every paid entry point
+  if (refused) return refused;
+  const started = Date.now();
+  let orders = 0;
   let advanced = 0;
   let emails = 0;
-  for (const id of ids) {
-    const o = await getOrder(id);
-    if (!o) continue;
-    try {
-      if (ACTIVE.has(o.status)) {
-        await advance(id, falProvider(id));
-        advanced++;
+  let complete = true;
+  for (let offset = 0; ; offset += PAGE) {
+    const { ids } = await listOrderIds("paid", offset, PAGE);
+    for (const id of ids) {
+      if (Date.now() - started > BUDGET_MS) {
+        complete = false;
+        break;
       }
-      if (o.outbox.some((x) => x.status === "pending" || x.status === "sending")) emails += await flushOutbox(id);
-    } catch (e) {
-      console.error("cron: order", id, e);
+      orders++;
+      const o = await getOrder(id);
+      if (!o) continue;
+      try {
+        if (ACTIVE.has(o.status)) {
+          await advance(id, falProvider(id));
+          advanced++;
+        }
+        if (o.outbox.some((x) => x.status === "pending" || x.status === "sending")) emails += await flushOutbox(id);
+      } catch (e) {
+        console.error("cron: order", id, e);
+      }
     }
+    if (!complete || ids.length < PAGE) break;
   }
-  return Response.json({ orders: ids.length, advanced, emails });
+  if (!complete) console.error(`cron: stopped after ${orders} orders (time budget); the rest wait for the next run`);
+  return Response.json({ orders, advanced, emails, complete });
 }
