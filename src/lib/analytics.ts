@@ -89,24 +89,37 @@ export async function trackPayment(p: { session: string; draftId: string; amount
   ]);
 }
 
-/** A refund that reached "succeeded", counted once per refund, on the day Stripe created it. Throws like trackPayment. */
+// A refund's marker: "1" once its success is counted, "failed" when it failed before that (then it never is).
+const REFUND_MARK = (id: string) => `counted:refund:${id}`;
+
+/**
+ * A refund that reached "succeeded", counted once per refund, on the day Stripe created it — unless it has already
+ * failed (its failure can be handled first when both events arrive together). Throws like trackPayment.
+ */
 export async function trackRefund(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode; draftId?: string; full?: boolean }): Promise<void> {
   const day = dayOf(r.at);
+  const counted = { key: REFUND_MARK(r.id), value: "1" };
   await kv().apply([
-    { once: { key: `counted:refund:${r.id}`, value: "1", ttlSeconds: TTL }, incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, 1)] },
-    ...(r.full && r.draftId ? reach("refunded", r.draftId, r.mode, r.at) : []),
+    { once: { ...counted, ttlSeconds: TTL }, incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, 1)] },
+    // The funnel reaches "refunded" only with a refund that counts.
+    ...(r.full && r.draftId ? reach("refunded", r.draftId, r.mode, r.at).map((st) => ({ ...st, when: counted })) : []),
   ]);
 }
 
 /**
- * A refund that failed after it had succeeded (and was counted): taken back out of its day's totals, once, as
- * Stripe no longer reports it as refunded. Throws like trackPayment.
+ * A refund that failed. If its success was counted, it is taken back out of its day's totals, once, as Stripe no
+ * longer reports it as refunded. If not (yet), the failure is recorded first, in the same atomic step, so a success
+ * handled after it is never counted (Codex review, stage 4). Throws like trackPayment.
  */
 export async function trackRefundFailed(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode }): Promise<void> {
-  if (!(await kv().get(`counted:refund:${r.id}`))) return; // never counted as refunded: nothing to take back
   const day = dayOf(r.at);
   await kv().apply([
-    { once: { key: `counted:refund-failed:${r.id}`, value: "1", ttlSeconds: TTL }, incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, -r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, -1)] },
+    {
+      when: { key: REFUND_MARK(r.id), value: "1" },
+      once: { key: `counted:refund-failed:${r.id}`, value: "1", ttlSeconds: TTL },
+      incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, -r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, -1)],
+    },
+    { once: { key: REFUND_MARK(r.id), value: "failed", ttlSeconds: TTL }, incr: [] },
   ]);
 }
 

@@ -35,7 +35,25 @@ describe("apply (atomic counted-once steps)", () => {
     expect(await kv.apply(steps)).toEqual([true, false]);
     const [cmd] = JSON.parse(String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as string[][];
     expect(cmd[0]).toBe("EVAL");
-    expect(cmd.slice(2)).toEqual(["4", "counted:x", "c:a", "c:n", "c:cost", "2", "1", "1", "60", "2", "5", "600", "1", "600", "0", "1", "-2", "600"]);
+    expect(cmd.slice(2)).toEqual(["4", "counted:x", "c:a", "c:n", "c:cost", "2", "0", "1", "1", "60", "2", "5", "600", "1", "600", "0", "0", "1", "-2", "600"]);
+  });
+  it("a step with `when` runs only while that key holds that value", async () => {
+    const kv = new MemoryKv();
+    const guarded = [
+      { when: { key: "mark", value: "1" }, once: { key: "undone", value: "1", ttlSeconds: 60 }, incr: [{ key: "c", by: -1, ttlSeconds: 600 }] },
+      { once: { key: "mark", value: "failed", ttlSeconds: 60 }, incr: [] },
+    ];
+    expect(await kv.apply(guarded)).toEqual([false, true]); // no mark yet: nothing taken back, the mark is set
+    expect([await kv.get("c"), await kv.get("undone"), await kv.get("mark")]).toEqual([null, null, "failed"]);
+    const other = new MemoryKv();
+    await other.set("mark", "1");
+    expect(await other.apply(guarded)).toEqual([true, false]);
+    expect(await other.apply(guarded)).toEqual([false, false]); // once
+    expect([await other.get("c"), await other.get("mark")]).toEqual(["-1", "1"]);
+    const fetcher = vi.fn(async () => Response.json([{ result: [0, 1] }]));
+    await new RestKv("https://kv.test", "tok", fetcher as unknown as typeof fetch).apply(guarded);
+    const [cmd] = JSON.parse(String((fetcher.mock.calls[0] as unknown as [string, RequestInit])[1].body)) as string[][];
+    expect(cmd.slice(2)).toEqual(["4", "mark", "undone", "c", "mark", "2", "1", "1", "1", "1", "60", "1", "-1", "600", "0", "1", "failed", "60", "0"]);
   });
 });
 

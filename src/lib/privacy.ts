@@ -124,6 +124,9 @@ async function closeCheckout(o: Order): Promise<void> {
   }
 }
 
+/** Orders that took no money (and none is on its way). */
+const UNPAID = new Set<Order["status"]>(["checkout", "payment_failed", "cancelled"]);
+
 /**
  * Erases a child's data from an order: every stored version of its files, and the name, age, email, photos and
  * texts in the record. Kept: the order id, amounts, Stripe ids, statuses and history (accounting). Production stops.
@@ -134,9 +137,17 @@ async function closeCheckout(o: Order): Promise<void> {
  * the stored files. The files still to delete are kept in `eraseQueue` until that succeeds, so a failed erase can
  * simply be run again.
  */
-export async function eraseOrder(orderId: string, note: string): Promise<EraseReport | null> {
+export async function eraseOrder(orderId: string, note: string, opts: { unpaidOnly?: boolean } = {}): Promise<EraseReport | null> {
   const o = await getOrder(orderId);
   if (!o) return null;
+  // With unpaidOnly (a preview deletion, the daily check), an order that took money keeps its movie: a payment that
+  // won the race against this erase stops it before anything is scrubbed (Codex review, stage 4). An erase that
+  // already began is always finished.
+  const refused = (cur: Order) => !!opts.unpaidOnly && !cur.erasedAt && !UNPAID.has(cur.status);
+  if (refused(o)) {
+    await unmarkErasing(orderId);
+    return null;
+  }
   // Listed first, so an erase that fails half-way is finished by the daily cron (finishPendingErasures).
   await markErasing(orderId);
   await closeCheckout(o);
@@ -144,6 +155,7 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
   let providerCopies = 0;
   let round = 0;
   const fenced = await updateOrder(orderId, (cur) => {
+    if (refused(cur)) return null;
     const refs = orderRefs(cur);
     providerCopies = refs.filter((r) => !r.startsWith("b2:")).length;
     round = cur.eraseRequests ?? 0;
@@ -182,6 +194,11 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
     };
   });
   if (!fenced) return null;
+  if (!fenced.changed) {
+    // Paid meanwhile: nothing was scrubbed; off the erasing list (it stays listed if another erase got its fence).
+    await unmarkErasing(orderId);
+    return null;
+  }
   await kv().del(DRAFT(o.draftId, o.offer));
   if (o.delivery?.token) await kv().del(TOKEN(o.delivery.token));
 
@@ -213,7 +230,11 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
   return { removedVersions, providerCopies, at };
 }
 
-/** Finishes every erase whose file deletion failed (daily cron). Returns how many it finished. */
+/**
+ * Finishes every erase whose file deletion failed (daily cron). Returns how many it finished. An erase that never
+ * reached its fence (it failed before it) is redone only while the order is unpaid: the daily check never erases an
+ * order that took money on its own (whoever asked for that erase saw it fail, and can ask again).
+ */
 export async function finishPendingErasures(): Promise<number> {
   const { ids } = await listOrderIds("erasing", 0, 500);
   let done = 0;
@@ -221,8 +242,7 @@ export async function finishPendingErasures(): Promise<number> {
     const o = await getOrder(id);
     try {
       if (o && !o.erasedFilesAt) {
-        await eraseOrder(id, "finished by the daily check");
-        done++;
+        if (await eraseOrder(id, "finished by the daily check", { unpaidOnly: true })) done++;
       } else await unmarkErasing(id);
     } catch (e) {
       console.error(`order ${id}: erase still unfinished`, e);
@@ -241,7 +261,6 @@ export async function previewJobErased(jobId: string): Promise<boolean> {
 
 const DRAFT_FENCE = (draftId: string) => `erased-draft:${draftId.toLowerCase()}`;
 const DRAFT_FENCE_TTL = 91 * 24 * 3600; // longer than a draft's link to its order (90 days)
-const UNPAID = new Set<Order["status"]>(["checkout", "payment_failed", "cancelled"]);
 
 /** True when the family deleted this preview: it can't be ordered any more (checkout refuses it). */
 export async function previewDeleted(draftId: string): Promise<boolean> {
@@ -254,8 +273,7 @@ export async function previewDeleted(draftId: string): Promise<boolean> {
  */
 export async function dropOrderOfDeletedPreview(o: Order): Promise<boolean> {
   if (!UNPAID.has(o.status) || !(await previewDeleted(o.draftId))) return false;
-  await eraseOrder(o.id, "the family deleted the preview");
-  return true;
+  return !!(await eraseOrder(o.id, "the family deleted the preview", { unpaidOnly: true }));
 }
 
 /**
@@ -264,7 +282,8 @@ export async function dropOrderOfDeletedPreview(o: Order): Promise<boolean> {
  *   in another tab afterwards (a payment landing at that very moment is flagged "PAID AFTER ERASE: refund it");
  * - one that took money, or may still (a bank payment on its way), keeps its movie: its files are copied into its
  *   own folder first, and if that fails the deletion fails too, so the family can try again and nothing the movie
- *   needs is lost.
+ *   needs is lost. So does an unpaid one whose payment is recorded before the erase scrubs it: the erase checks
+ *   again inside its atomic update and stands down.
  * Returns how many orders keep their own copy.
  */
 async function settleDraftOrders(draftId: string): Promise<number> {
@@ -273,11 +292,9 @@ async function settleDraftOrders(draftId: string): Promise<number> {
     const id = await kv().get(DRAFT(draftId, offer));
     const o = id ? await getOrder(id) : null;
     if (!o || o.erasedAt) continue;
-    if (UNPAID.has(o.status)) await eraseOrder(o.id, "the family deleted the preview");
-    else {
-      await secureOrderFiles(o.id);
-      kept++;
-    }
+    if (UNPAID.has(o.status) && (await eraseOrder(o.id, "the family deleted the preview", { unpaidOnly: true }))) continue;
+    await secureOrderFiles(o.id);
+    kept++;
   }
   return kept;
 }

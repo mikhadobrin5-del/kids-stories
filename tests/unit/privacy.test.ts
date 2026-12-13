@@ -515,6 +515,50 @@ describe("deleting a preview from the preview page (task 06)", () => {
     expect(await dropOrderOfDeletedPreview(o)).toBe(false); // a paid order is never dropped
   });
 
+  it("a payment recorded while the preview is being deleted keeps the movie (Codex review, stage 4 round 18)", async () => {
+    // The webhook marks the order paid after the deletion read it as unpaid, before the erase scrubs it.
+    const base = kv();
+    let paid = false;
+    setKvForTests({
+      shared: false,
+      get: (k) => base.get(k),
+      set: (k, v, o) => base.set(k, v, o),
+      del: (k) => base.del(k),
+      incrBy: (k, by, t) => base.incrBy(k, by, t),
+      apply: (st) => base.apply(st),
+      cas: async (k, e, n) => {
+        if (k === "orders:erasing" && !paid) {
+          paid = true;
+          await transition(id, ["checkout"], "paid", "test");
+        }
+        return base.cas(k, e, n);
+      },
+    });
+    const r = await erasePreview(previewFiles, [], DRAFT_ID);
+    expect(paid).toBe(true);
+    expect(r.ordersKept).toBe(1);
+    const o = (await getOrder(id))!;
+    expect(o).toMatchObject({ status: "paid", childName: "Zorbalina", email: "parent@site.test" });
+    expect(o.erasedAt).toBeUndefined();
+    expect(o.filesSecuredAt).toBeTruthy();
+    expect(bucket.keys()).toEqual(expect.arrayContaining([`orders/${id}/photo-1.jpg`, `orders/${id}/portrait.png`, `orders/${id}/scene-1.jpg`]));
+    expect(bucket.keys()).not.toContain(photo); // the preview's own copy is gone
+    expect((await listOrderIds("erasing")).ids).toEqual([]);
+  });
+
+  it("the daily check never starts an erase of an order that took money (Codex review, stage 4 round 18)", async () => {
+    await transition(id, ["checkout"], "paid", "test");
+    await markErasing(id); // an erase that stopped before its fence (it failed, or a payment won the race)
+    expect(await finishPendingErasures()).toBe(0);
+    expect((await getOrder(id))!).toMatchObject({ status: "paid", childName: "Zorbalina" });
+    expect((await listOrderIds("erasing")).ids).toEqual([]);
+    // An unpaid one is still finished (a preview deletion that failed half-way).
+    const other = (await orderForDraft("fedcba9876543210fedc", content, "v1")).id;
+    await markErasing(other);
+    expect(await finishPendingErasures()).toBe(1);
+    expect((await getOrder(other))!.erasedAt).toBeTruthy();
+  });
+
   it("if the paid order's copy fails, nothing is deleted and the family can try again (Codex review, stage 4)", async () => {
     await transition(id, ["checkout"], "paid", "test");
     bucket.hooks.copy = async (key) => {

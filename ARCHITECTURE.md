@@ -140,7 +140,8 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   once (`previewRefs`: photos, portraits, scenes, clips and the studio narration). With the draft id it first fences
   the preview (`erased-draft:<id>`: checkout refuses it, before and after creating an order) and settles its orders:
   an unpaid one is erased (its checkout page closes); a paid one copies its files into `orders/<id>/` first, or the
-  deletion fails and can be retried. Only preview references are accepted; their random names are the proof of ownership. The browser also sends
+  deletion fails and can be retried. The erase checks "still unpaid" again inside its atomic scrub
+  (`eraseOrder(…, { unpaidOnly })`), so a payment recorded in between keeps the order, which then secures its files. Only preview references are accepted; their random names are the proof of ownership. The browser also sends
   its own draft's job ids (kept per draft, never another story's): each is fenced (`erased-job:<id>`, 32 days) and its result, stored as `previews/<job id>.<ext>`, is
   deleted by id; a `/api/job` poll that stores a result checks the fence afterwards and deletes its own copy, so a
   scene still being collected during the delete is never kept. Deletions that storage refuses go to the
@@ -156,7 +157,8 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   `eraseQueue` until that works, so the erase can be re-run). A worker or a copy that lands after the fence sees
   `erasedAt` and deletes its own file. The movie link is revoked, the draft link deleted, production stopped.
   `erasedFilesAt` marks the end of the file deletion; until then the order sits in `orders:erasing`, the desk shows
-  "Finish erasing" and the daily cron finishes it (`finishPendingErasures`). A late file whose own deletion fails
+  "Finish erasing" and the daily cron finishes it (`finishPendingErasures`). The cron only finishes an erase that
+  reached its fence, or redoes one of an unpaid order; it never starts erasing an order that took money. A late file whose own deletion fails
   is handed back with `requeueErase` (counted in `eraseRequests`): a pass that saw the count change while it ran
   leaves the erase pending for the next one. Kept: id, amounts, Stripe ids, status
   history (accounting). Copies at fal can't be deleted by us; they expire within 30 days (the erase reports how many).
@@ -268,8 +270,10 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 - **Test vs live**: payments and refunds by Stripe's `livemode`; AI spend by the deployment (Vercel production is
   live, Preview and local are test). The webhook already ignores the other mode's events.
 - **Exactly once**: a payment counts once per paying session (`counted:paid:<session>`, a duplicate payment counts
-  too: Stripe has that money), a refund once when it reaches `succeeded` (`counted:refund:<id>`), on the day Stripe
-  created it. A refund of a duplicate payment is recorded on the order as `duplicate` and never refunds the movie.
+  too: Stripe has that money), a refund once when it reaches `succeeded` (`counted:refund:<id>` = `1`), on the day Stripe
+  created it. A refund that fails is taken back out once if it was counted (`counted:refund-failed:<id>`); if it was
+  not (yet), its marker becomes `failed` in the same atomic step, so a success handled after the failure never counts
+  (steps can carry a `when` condition, checked inside the script). A refund of a duplicate payment is recorded on the order as `duplicate` and never refunds the movie.
   Each count and its marker are written in one atomic step (`kv().apply`, one Redis script), so a marker never exists
   without its counters. Counting a payment or refund throws on a store failure: the webhook answers 500, Stripe
   sends the event again, and the retry counts it once.

@@ -7,8 +7,11 @@ import "server-only";
 
 /** An increment that creates its counter with a time-to-live (kept by later increments). */
 export type Incr = { key: string; by: number; ttlSeconds: number };
-/** One step of `apply`: with `once`, it runs only if that key is absent, and sets it; without, it always runs. */
-export type Step = { once?: { key: string; value: string; ttlSeconds: number }; incr: Incr[] };
+/**
+ * One step of `apply`. With `when`, it runs only if that key holds exactly that value; with `once`, only if that key
+ * is absent (and then sets it). Without either, it always runs.
+ */
+export type Step = { when?: { key: string; value: string }; once?: { key: string; value: string; ttlSeconds: number }; incr: Incr[] };
 
 export interface Kv {
   readonly shared: boolean;
@@ -79,6 +82,7 @@ export class MemoryKv implements Kv {
   async apply(steps: Step[]): Promise<boolean[]> {
     // No await between the steps: atomic within this instance.
     return steps.map((st) => {
+      if (st.when && this.live(st.when.key)?.value !== st.when.value) return false;
       if (st.once) {
         if (this.live(st.once.key)) return false;
         this.data.set(st.once.key, { value: st.once.value, expires: Date.now() + st.once.ttlSeconds * 1000 });
@@ -102,14 +106,22 @@ end
 redis.call('SET', KEYS[1], ARGV[3])
 return 1`;
 
-// `apply` in one script, so Redis runs it atomically. Keys come in order (each step: its `once` key, if any, then
-// its counters); ARGV = number of steps, then per step: 1 + value + TTL (with `once`) or 0, the number of
-// counters, and per counter its increment and TTL.
+// `apply` in one script, so Redis runs it atomically. Keys come in order (each step: its `when` key and its `once`
+// key, if any, then its counters); ARGV = number of steps, then per step: 1 + value (with `when`) or 0, 1 + value +
+// TTL (with `once`) or 0, the number of counters, and per counter its increment and TTL.
 const APPLY_SCRIPT = `local a, k, ran = 2, 1, {}
 for s = 1, tonumber(ARGV[1]) do
   local go = true
   if ARGV[a] == '1' then
-    go = redis.call('SET', KEYS[k], ARGV[a + 1], 'EX', ARGV[a + 2], 'NX') and true or false
+    go = redis.call('GET', KEYS[k]) == ARGV[a + 1]
+    k, a = k + 1, a + 2
+  else
+    a = a + 1
+  end
+  if ARGV[a] == '1' then
+    if go then
+      go = redis.call('SET', KEYS[k], ARGV[a + 1], 'EX', ARGV[a + 2], 'NX') and true or false
+    end
     k, a = k + 1, a + 3
   else
     a = a + 1
@@ -185,6 +197,10 @@ export class RestKv implements Kv {
     const keys: string[] = [];
     const args: (string | number)[] = [steps.length];
     for (const st of steps) {
+      if (st.when) {
+        keys.push(st.when.key);
+        args.push(1, st.when.value);
+      } else args.push(0);
       if (st.once) {
         keys.push(st.once.key);
         args.push(1, st.once.value, st.once.ttlSeconds);

@@ -26,7 +26,7 @@ vi.mock("@/lib/stripe", async () => {
 
 import { POST as webhook } from "@/app/api/stripe/webhook/route";
 import { GET as report } from "@/app/api/studio/report/route";
-import { dayReport, funnelId, reconcile, trackSpend } from "@/lib/analytics";
+import { dayReport, funnelId, reconcile, trackRefund, trackRefundFailed, trackSpend } from "@/lib/analytics";
 import { admit } from "@/lib/guard";
 
 const SECRET = "whsec_test_secret";
@@ -137,6 +137,25 @@ describe("anonymous analytics (task 08)", () => {
     const o = (await getOrder(id))!;
     expect(o.status).toBe("paid"); // the movie is still owed
     expect(o.refunds).toEqual([expect.objectContaining({ id: "re_dup", duplicate: true })]);
+  });
+
+  it("a refund whose failure is handled before its success is never counted (Codex review, stage 4 round 18)", async () => {
+    // Both events at once: the failure's handler reaches analytics first, the success's handler after it.
+    const r = { id: "re_race", amountCents: 3900, currency: "usd", at: T, mode: "test" as const };
+    await trackRefundFailed(r);
+    await trackRefund({ ...r, draftId: DRAFT, full: true });
+    await trackRefundFailed(r); // a retried failure event changes nothing
+    let day = await dayReport(DAY, "test");
+    expect(day.money.usd).toMatchObject({ refundedCents: 0, refunds: 0 });
+    expect(day.funnels.refunded).toBe(0);
+    // The usual order still works: counted when it succeeds, taken back once when it fails later.
+    const later = { ...r, id: "re_later" };
+    await trackRefund({ ...later, draftId: DRAFT, full: true });
+    expect((await dayReport(DAY, "test")).money.usd).toMatchObject({ refundedCents: 3900, refunds: 1 });
+    await trackRefundFailed(later);
+    await trackRefundFailed(later);
+    day = await dayReport(DAY, "test");
+    expect(day.money.usd).toMatchObject({ refundedCents: 0, refunds: 0 });
   });
 
   it("stores nothing that identifies a child or a parent", async () => {
