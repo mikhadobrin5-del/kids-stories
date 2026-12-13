@@ -19,6 +19,8 @@ import { eraseStored } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { GET as watch } from "@/app/api/watch/route";
 import { POST as erase } from "@/app/api/erase/route";
+import { POST as narrate } from "@/app/api/studio/voice/route";
+import { studioToken } from "@/lib/studio";
 import { GET as job } from "@/app/api/job/route";
 
 vi.mock("@aws-sdk/client-s3", async () => {
@@ -33,9 +35,16 @@ const checkout = vi.hoisted(() => ({
 }));
 vi.mock("@/lib/stripe", () => ({ stripe: () => ({ checkout: { sessions: checkout } }) }));
 // A preview job at fal that has finished (the /api/job poll collects it).
+// Studio narration lines (fal.subscribe): each a new job with its recording.
+const voiceJobs = vi.hoisted(() => ({ n: 0, ids: [] as string[] }));
 vi.mock("@/lib/ai", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/lib/ai")>()),
   falClient: () => ({
+    subscribe: async () => {
+      const requestId = `0f0e0d0c-aaaa-2222-3333-${String(++voiceJobs.n).padStart(12, "0")}`;
+      voiceJobs.ids.push(requestId);
+      return { requestId, data: { audio: { url: "https://v3.fal.media/files/line.mp3" } } };
+    },
     queue: {
       status: async () => ({ status: "COMPLETED" }),
       result: async () => ({ data: { images: [{ url: "https://v3.fal.media/files/out.jpg" }] } }),
@@ -637,6 +646,46 @@ describe("deleting a preview from the preview page (task 06)", () => {
     expect(await finishPreviewErasures()).toBe(2);
     expect(bucket.keys()).not.toContain(photo);
     expect(bucket.keys()).not.toContain(portrait);
+  });
+
+  describe("the studio narration (it says the child's name)", () => {
+    const record = () =>
+      narrate(
+        new Request("https://site.test/api/studio/voice", {
+          method: "POST",
+          headers: { "content-type": "application/json", host: "site.test", origin: "https://site.test", "x-draft": DRAFT_ID, cookie: `tmm_studio=${studioToken("studio-key")}` },
+          body: JSON.stringify({ story: "ocean-quest", lang: "en", name: "Zorbalina" }),
+        }),
+      );
+    const voiceFiles = () => bucket.keys().filter((k) => k.endsWith(".mp3"));
+    beforeEach(() => {
+      vi.stubEnv("STUDIO_KEY", "studio-key");
+      voiceJobs.ids.length = 0;
+    });
+
+    it("a recording that lands while the preview is deleted is not kept (Codex review, stage 4 round 19)", async () => {
+      let deleting: Promise<unknown> | null = null;
+      vi.stubGlobal("fetch", async () => {
+        deleting ??= erasePreview(previewFiles, [], DRAFT_ID); // the family deletes while the lines are being stored
+        await deleting;
+        return new Response(new Uint8Array([1, 2, 3]));
+      });
+      const r = await record();
+      expect(r.status).toBe(410);
+      expect(voiceJobs.ids.length).toBe(story.scenes.length);
+      expect(voiceFiles()).toEqual([]);
+      expect((await record()).status).toBe(410); // and nothing new is recorded for the deleted preview
+    });
+
+    it("a recording the browser never got is deleted with the preview by its job id (Codex review, stage 4 round 19)", async () => {
+      vi.stubGlobal("fetch", async () => new Response(new Uint8Array([1, 2, 3])));
+      const r = await record();
+      expect(r.status).toBe(200);
+      expect(voiceFiles().length).toBe(story.scenes.length);
+      await erasePreview(previewFiles, [], DRAFT_ID); // its answer never reached this draft (started over meanwhile)
+      expect(voiceFiles()).toEqual([]);
+      expect(bucket.keys()).toContain(neighbour);
+    });
   });
 
   it("the endpoint refuses other sites and bad bodies", async () => {

@@ -575,7 +575,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     }
     forgetPolledJobs(dRef.current.id);
     startOver();
-    update({ jobs: [] });
+    update({ jobs: [], narration: null }); // its recordings are deleted with it
     // A paid order keeps its own copy to make the movie; the preview's are gone.
     if (kept) setNotice("Your preview is deleted. Your order keeps its own copy of the photos to make your movie. To delete that too, contact us.");
   }
@@ -724,13 +724,15 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
 
   async function narrate() {
     const name = narr.name.trim() || dRef.current.name.trim();
+    const owner = dRef.current.id; // the preview the recordings belong to (the server deletes them with it)
     setStudioBusy("voice");
     setStudioError("");
     try {
       const r = await postJson<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
-      update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
+      // Deleted or started over meanwhile: these recordings are not the new preview's.
+      if (dRef.current.id === owner) update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
     } catch (e) {
-      setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
+      if (dRef.current.id === owner) setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
     }
     setStudioBusy("");
   }

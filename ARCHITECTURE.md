@@ -144,7 +144,10 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   (`eraseOrder(…, { unpaidOnly })`), so a payment recorded in between keeps the order, which then secures its files. Only preview references are accepted; their random names are the proof of ownership. The browser also sends
   its own draft's job ids (kept per draft, never another story's): each is fenced (`erased-job:<id>`, 32 days) and its result, stored as `previews/<job id>.<ext>`, is
   deleted by id; a `/api/job` poll that stores a result checks the fence afterwards and deletes its own copy, so a
-  scene still being collected during the delete is never kept. Deletions that storage refuses go to the
+  scene still being collected during the delete is never kept. The studio narration is stored by its own route
+  (`/api/studio/voice`), so the browser learns its job ids too late: the route notes each job under the preview
+  (`draft-jobs:<id>`, from `X-Draft`) before storing it and checks the preview's fence after; the deletion reads that
+  list after raising the fence. Either side finds the recording, so it is never left behind. Deletions that storage refuses go to the
   `previews:erasing` queue, which the daily cron works through (`finishPreviewErasures`).
 - **After payment** the webhook copies the photos, portrait and scenes into `orders/<order id>/` (server-side copy) and
   remembers the originals in `previewRefs`; production starts only from the order's own copies (`secureOrderFiles`).

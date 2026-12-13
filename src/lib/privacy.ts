@@ -262,6 +262,29 @@ export async function previewJobErased(jobId: string): Promise<boolean> {
 const DRAFT_FENCE = (draftId: string) => `erased-draft:${draftId.toLowerCase()}`;
 const DRAFT_FENCE_TTL = 91 * 24 * 3600; // longer than a draft's link to its order (90 days)
 
+// Jobs a server route ran for a preview and stored itself (the studio narration): the browser learns their ids only
+// from the answer, too late for a deletion running meanwhile. Numbered entries (a counter, then one key each), so
+// each has its own time-to-live.
+const SERVER_JOBS = (draftId: string) => `draft-jobs:${draftId.toLowerCase()}`;
+const SERVER_JOBS_MAX = 100;
+
+/**
+ * Notes a job a server route runs for a preview, before it stores the job's result. With `previewDeleted` checked
+ * after storing, a result is never left behind: either the route sees the deletion and removes its own copy, or the
+ * deletion (fence first, then this list) sees the job and removes it (Codex review, stage 4).
+ */
+export async function noteServerJob(draftId: string, jobId: string): Promise<void> {
+  if (!DRAFT_ID.test(draftId) || !JOB_ID.test(jobId)) return;
+  const n = await kv().incrBy(`${SERVER_JOBS(draftId)}:n`, 1, DRAFT_FENCE_TTL);
+  await kv().set(`${SERVER_JOBS(draftId)}:${n}`, jobId, { ttlSeconds: DRAFT_FENCE_TTL });
+}
+
+async function serverJobs(draftId: string): Promise<string[]> {
+  const n = Math.min(Number(await kv().get(`${SERVER_JOBS(draftId)}:n`)) || 0, SERVER_JOBS_MAX);
+  const ids = await Promise.all(Array.from({ length: n }, (_, i) => kv().get(`${SERVER_JOBS(draftId)}:${i + 1}`)));
+  return ids.filter((j): j is string => !!j && JOB_ID.test(j));
+}
+
 /** True when the family deleted this preview: it can't be ordered any more (checkout refuses it). */
 export async function previewDeleted(draftId: string): Promise<boolean> {
   return DRAFT_ID.test(draftId) && (await kv().get(DRAFT_FENCE(draftId))) !== null;
@@ -309,13 +332,17 @@ async function settleDraftOrders(draftId: string): Promise<number> {
  */
 export async function erasePreview(refs: unknown[], jobs: unknown[] = [], draftId = ""): Promise<EraseReport & { queued: number; ordersKept: number }> {
   let ordersKept = 0;
+  let fromServer: string[] = [];
   if (DRAFT_ID.test(draftId)) {
-    // Fence first, then look for orders: a checkout either sees the fence, or made its order before we look.
+    // Fence first, then look for orders and server jobs: a checkout or a narration either sees the fence, or got
+    // its order or job noted before we look.
     await kv().set(DRAFT_FENCE(draftId), "1", { ttlSeconds: DRAFT_FENCE_TTL });
     ordersKept = await settleDraftOrders(draftId);
+    fromServer = await serverJobs(draftId);
   }
   const ok = refs.filter((r): r is string => isRef(r) && !isOrderRef(r)).slice(0, 40);
-  const ids = [...new Set(jobs.filter((j): j is string => typeof j === "string" && JOB_ID.test(j)))].slice(0, 100);
+  const fromBrowser = jobs.filter((j): j is string => typeof j === "string" && JOB_ID.test(j)).slice(0, 100);
+  const ids = [...new Set([...fromBrowser, ...fromServer])];
   await Promise.all(ids.map((id) => kv().set(JOB_FENCE(id), "1", { ttlSeconds: JOB_FENCE_TTL })));
   const stored = ok.filter((r) => r.startsWith("b2:"));
   let removedVersions = 0;
