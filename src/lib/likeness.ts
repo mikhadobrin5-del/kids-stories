@@ -142,15 +142,35 @@ export async function swapFace(opts: { sceneUrl: string; faceUrl: string }): Pro
   return url;
 }
 
-/** Face-check score 0–10 of a painted image against the photos (the same judge as /api/preview/check). */
-export async function scoreFace(photoUrls: string[], imageUrl: string): Promise<{ score: number | null; why: string }> {
+// A stricter judge: the first one gave 6–7 to everything, including pictures the parent rated 2.
+// It must name the child's distinctive features first, then check each one, and it caps small or hidden faces.
+export const STRICT_CHECK_PROMPT = (photos: number) =>
+  `The first ${photos > 1 ? `${photos} images are real photos` : "image is a real photo"} of one young child. ` +
+  "The LAST image is an AI-painted movie frame that is meant to show this same child (clothes, setting, lighting and pose differ on purpose). " +
+  "Be a strict judge. AI pictures of toddlers often show a generic cute toddler who only shares the hair colour and skin tone: that is NOT a match. " +
+  "First write down 6 specific, distinctive features of the child in the real photos (face shape and width, cheeks and chin, eye shape, spacing and colour, " +
+  "eyebrows, nose bridge and tip, mouth and lips, ears, hairline and hair texture). Then check each one in the last image: match, partial, mismatch or not visible. " +
+  "Score 0–10: 9–10 = every distinctive feature matches, the parents would never doubt it; 7–8 = most match; 5–6 = some match, it could be a similar-looking child; " +
+  "3–4 = a generic toddler who only shares hair and skin; 0–2 = clearly a different child. " +
+  "If the face is small, turned away, covered (helmet glass, mask, hands) or blurry, the parents cannot recognise the child: score at most 4. " +
+  'End with JSON only, like {"score": 5, "why": "hair and eyes match, nose and face shape do not"}.';
+
+const JUDGES: Record<string, (n: number) => string> = { v1: FACE_CHECK_PROMPT, strict: STRICT_CHECK_PROMPT };
+
+/** Face-check score 0–10 of a painted image against the photos (v1 is the judge used by /api/preview/check). */
+export async function scoreFace(
+  photoUrls: string[],
+  imageUrl: string,
+  opts: { judge?: string; llm?: string } = {},
+): Promise<{ score: number | null; why: string }> {
+  const prompt = (JUDGES[opts.judge ?? "v1"] ?? FACE_CHECK_PROMPT)(photoUrls.length);
   const r = await falClient().subscribe(CHECK_MODEL, {
     input: {
-      model: process.env.FAL_CHECK_LLM || "google/gemini-3.8-flash",
-      prompt: FACE_CHECK_PROMPT(photoUrls.length),
+      model: opts.llm || process.env.FAL_CHECK_LLM || "google/gemini-3.8-flash",
+      prompt,
       image_urls: [...photoUrls, imageUrl],
       temperature: 0,
-      max_tokens: 2000,
+      max_tokens: 4000,
       reasoning: true,
     },
   });

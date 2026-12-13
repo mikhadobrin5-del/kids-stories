@@ -33,7 +33,9 @@ export async function POST(request: Request) {
 
     if (op === "check") {
       if (!isRef(body.imageRef)) return Response.json({ error: "Invalid image." }, { status: 400 });
-      return Response.json(await scoreFace(photoUrls, await toUrl(body.imageRef)));
+      const judge = typeof body.judge === "string" ? body.judge : undefined;
+      const llm = typeof body.llm === "string" && /^[a-z0-9-]+\/[a-z0-9.:-]+$/i.test(body.llm) ? body.llm : undefined;
+      return Response.json(await scoreFace(photoUrls, await toUrl(body.imageRef), { judge, llm }));
     }
 
     if (op === "portrait") {
