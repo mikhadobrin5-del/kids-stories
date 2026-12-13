@@ -106,6 +106,34 @@ export function movieEmail(order: Order, item: OutboxItem, s = site()): Mail | n
   };
 }
 
+const STAGE: Partial<Record<Order["status"], string>> = {
+  paid: "paid, waiting for production",
+  queued: "paid, waiting for production",
+  rendering: "in production",
+  review: "in final review",
+  ready: "ready, about to be delivered",
+  delivered: "delivered",
+};
+
+/** "Find my order": the order's status page, and the movie's link if it was delivered. Only to the order's address. */
+export function lookupEmail(order: Order, s = site()): Mail | null {
+  if (!order.email || order.erasedAt) return null;
+  const num = orderNumber(order.id);
+  const title = getStory(order.story)?.title ?? "your movie";
+  const token = order.status === "delivered" && order.delivery && !order.delivery.revokedAt ? order.delivery.token : "";
+  return {
+    to: order.email,
+    subject: `Your order · ${num}`,
+    text:
+      `You asked us to find your order. Here it is.\n\n` +
+      `Order ${num}: "${title}" starring ${order.childName}, ${STAGE[order.status] ?? order.status}.\n` +
+      `Order status: ${s}/success?order=${order.id}\n` +
+      (token ? `Watch and download the movie: ${s}/watch?t=${token}\n` : "") +
+      `\nDidn't ask for this? You can ignore this email: we only send it to the address the order was placed with.` +
+      signoff(),
+  };
+}
+
 /** The promised deadline passed before delivery. */
 export function delayEmail(order: Order): Mail | null {
   if (!order.email || order.erasedAt) return null;
@@ -174,6 +202,8 @@ async function compose(order: Order, item: OutboxItem): Promise<Mail | null> {
       return delayEmail(order);
     case "customer-refunded":
       return refundEmail(order, item);
+    case "customer-lookup":
+      return lookupEmail(order);
     default:
       return studioNote(order, item);
   }

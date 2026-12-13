@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Kv, MemoryKv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, getOrder, listOrderIds, orderForDraft, updateOrder } from "@/lib/orders";
 import { dayReport } from "@/lib/analytics";
+import { requestOrderLinks } from "@/lib/lookup";
 
 const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 0) }));
 vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
@@ -97,6 +98,7 @@ describe("Stripe webhook (task 04, Q05)", () => {
     expect(Date.parse(o!.dueAt!) - Date.parse(o!.paidAt!)).toBe(48 * 3600_000);
     expect(await owed()).toEqual(["studio-new-order", "customer-paid"]);
     expect(flushOutbox).toHaveBeenCalledWith(orderId);
+    expect(await requestOrderLinks("parent@site.test")).toEqual([orderId]); // "Find my order" knows it (task 09)
   });
 
   it("lists the paid order for the worker and the desk; if that fails, Stripe retries until it is listed (Codex review, stage 3)", async () => {

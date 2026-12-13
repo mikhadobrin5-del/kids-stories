@@ -23,7 +23,9 @@ progress (the "draft") lives in the browser's `localStorage`.
 
 | Path | What it is |
 | --- | --- |
-| `/` | Landing: hero, story cards, how it works, pricing, privacy, FAQ |
+| `/` | Landing (`src/components/Landing.tsx`, task 09): one main button, the face above the fold on a phone, story cards, three steps, a real movie sample (only when `NEXT_PUBLIC_SAMPLE_*` is set), what $39 buys, privacy and refunds, FAQ, Find my order |
+| `/story/[slug]` | A story's own landing page for ads: the same page, led by that story's poster and world; its button opens that story's preview |
+| `/order` | Find my order: the order's links go by email to the address it was placed with (task 09) |
 | `/create/[story]` | The preview wizard (`src/components/Wizard.tsx`) for one story. `?studio=1` shows the team's studio tools |
 | `/success` | After Stripe Checkout, or `?order=`. Shows the order's status from our store (never confirms payment itself) |
 | `/studio`, `/studio/orders` | Studio key login; the team's order desk (`src/components/OrderDesk.tsx`, task 05) |
@@ -57,6 +59,7 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/watch` (GET) | `?t=<token>`: 302 to a 10-minute signed address of the approved movie (`&download=1` as a file); 404 once revoked or erased | — | — |
 | `/api/studio/report` (GET) | One day's anonymous numbers; `&reconcile=1` compares payments and refunds with Stripe (studio key) | — | — |
 | `/api/orders/link` | "Email me the link again" on the status page: queues the delivery link to the order's own email (3 a day) | — | api 300 |
+| `/api/orders/find` | Find my order: queues the status page (and the movie's link once delivered) to every paid order of that address, 2 a day each; the same answer with or without an order. Paid orders are listed under a hash of their email (`orders:email:<hash>`, written by the webhook, removed by an erase) | — | api 300 |
 | `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files), fences its jobs | — | api 300 |
 
 ### Spend control (task 01)
@@ -358,6 +361,7 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 | `STUDIO_KEY` | Locks the studio tools behind `/studio`; opens the order desk; signs the fal webhook |
 | `PRODUCTION_CAP_USD`, `CRON_SECRET`, `FAL_COMPOSE_MODEL` | Per-order AI ceiling; the daily worker; the master's compose model |
 | `SALES_PAUSED`, `NEXT_PUBLIC_PACK_ENABLED` | Sales kill switch; turn the 3-movie pack on |
+| `NEXT_PUBLIC_SAMPLE_VIDEO_URL`, `NEXT_PUBLIC_SAMPLE_POSTER_URL`, `NEXT_PUBLIC_SAMPLE_CAPTIONS_URL` | The landing page's real movie sample (https only; captions as WebVTT). Publish only with the family's written permission |
 | `ANALYTICS_SALT` | Key of the hash that links a preview funnel's anonymous counters (task 08); set once, never change |
 
 ## Tests

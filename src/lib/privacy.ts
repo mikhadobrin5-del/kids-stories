@@ -2,6 +2,7 @@ import "server-only";
 import { randomBytes } from "node:crypto";
 import type Stripe from "stripe";
 import { kv } from "@/lib/kv";
+import { unindexOrderEmail } from "@/lib/lookup";
 import { OFFERS, type OfferKey } from "@/lib/offers";
 import { DRAFT, DRAFT_ID, type Order, getOrder, listOrderIds, markErasing, requeueErase, unmarkErasing, updateOrder } from "@/lib/orders";
 import { JOB_ID, copyIntoOrder, eraseStored, isOrderRef, isRef, privateStorage } from "@/lib/storage";
@@ -175,11 +176,13 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
   const at = new Date().toISOString();
   let providerCopies = 0;
   let round = 0;
+  let emailWas = "";
   const fenced = await updateOrder(orderId, (cur) => {
     if (refused(cur)) return null;
     const refs = orderRefs(cur);
     providerCopies = refs.filter((r) => !r.startsWith("b2:")).length;
     round = cur.eraseRequests ?? 0;
+    emailWas = cur.email;
     return {
       ...cur,
       childName: "",
@@ -222,6 +225,8 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
   }
   await kv().del(DRAFT(o.draftId, o.offer));
   if (o.delivery?.token) await kv().del(TOKEN(o.delivery.token));
+  // "Find my order" no longer knows the address (a leftover entry is also dropped by the next lookup).
+  await unindexOrderEmail(o.id, emailWas).catch((e) => console.error(`order ${o.id}: email index`, e));
 
   // The fence is up. Delete every stored version: the order's folder (whatever any worker wrote there before the
   // fence) and every file the order pointed to.

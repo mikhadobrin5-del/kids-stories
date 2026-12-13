@@ -51,7 +51,7 @@ export default function Terms() {
         any time.
       </p>
 
-      <h2>4. &ldquo;Love it or your money back&rdquo;</h2>
+      <h2 id="refunds" className="scroll-mt-20">4. &ldquo;Love it or your money back&rdquo;</h2>
       <p>
         If you&apos;re not happy with your movie, email {mail} within 14 days of delivery. We&apos;ll offer to fix it,
         and if you&apos;d still prefer, we&apos;ll refund you in full to your original payment method. If we can&apos;t

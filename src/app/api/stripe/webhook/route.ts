@@ -3,6 +3,7 @@ import { chargedAt, trackPayment } from "@/lib/analytics";
 import { runAfterResponse } from "@/lib/background";
 import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
+import { indexOrderEmail } from "@/lib/lookup";
 import { type Order, PAID, dueFrom, getOrder, indexPaidOrder, indexPayment, orderIdForPayment, outboxItem, transition, updateOrder } from "@/lib/orders";
 import { secureOrderFiles } from "@/lib/privacy";
 import { recordDispute, recordRefund } from "@/lib/refunds";
@@ -209,6 +210,9 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session, e
   // The worker and the desk find paid orders through this list. If it can't be written, the event fails (500) and
   // Stripe retries it; the retry finds the order already paid and writes the list again.
   await indexPaidOrder(order.id);
+  // "Find my order" looks paid orders up by email (task 09). Not worth failing a payment for: logged instead.
+  const cur = r.order ?? order;
+  if (!cur.erasedAt) await indexOrderEmail(order.id, cur.email).catch((e) => console.error(`order ${order.id}: email index`, e));
   // Refunds and disputes name the payment: remember which order it paid (Stripe retries if this fails). A duplicate
   // payment is indexed too, so its refund finds the order (recorded without counting as a refund of the movie).
   if (pi) await indexPayment(pi, order.id);

@@ -15,6 +15,39 @@
 
 Автотесты не ходят в сеть: ключи провайдеров в `vitest.config.mts` пустые, платные вызовы замоканы.
 
+## Задача 09 — посадочная страница (13.12.2026)
+
+Статус: `IMPLEMENTED`, ждёт ревью Codex.
+
+| Что | Файлы | Тест | Результат |
+| --- | --- | --- | --- |
+| Первый экран: одна главная кнопка, обещание, цена один раз, гарантия, «For parents…» | `src/components/Landing.tsx`, `src/app/page.tsx`, `src/app/layout.tsx` (в шапке логотип и Find my order) | `tests/unit/landing.test.ts` | проходит |
+| Нижняя кнопка только после ухода главной, не над карточками, не в конце, не при клавиатуре | `src/components/StickyCta.tsx` | Playwright 390×664 (ниже) | вверху скрыта, на историях скрыта, на FAQ видна, внизу скрыта |
+| Страница под рекламу `/story/<история>` | `src/app/story/[slug]/page.tsx`, `world` в `src/lib/stories.ts` | `tests/unit/landing.test.ts` | заголовок «…step into Dino Valley», кнопка ведёт в превью этой истории |
+| Образец фильма: без звука, субтитры, звук по нажатию; без автозапуска при reduced motion и экономии трафика | `src/components/SampleMovie.tsx`, `src/lib/sample.ts` | `tests/unit/landing.test.ts` (только https; скрыт, пока не задан) | проходит; сам ролик ждёт согласия семьи |
+| Find my order: ссылки только на адрес заказа, одинаковый ответ, 2 в день на заказ, запись по хешу адреса, стирается вместе с заказом | `src/lib/lookup.ts`, `src/app/api/orders/find/route.ts`, `src/app/order/page.tsx`, `src/components/FindOrder.tsx`, `src/lib/fulfil.ts` (`lookupEmail`), webhook, `src/lib/privacy.ts` | `tests/unit/lookup.test.ts`, `tests/routes/find-order.test.ts`, `tests/routes/webhook.test.ts`, `tests/unit/privacy.test.ts` | проходят |
+
+Проверка в Chromium (`next start`, картинки fal заменены нарисованными постерами). Высота окна = видимая область
+Safari, а не экран телефона:
+
+| Окно | Низ главной кнопки | Помещается | Горизонтальная прокрутка |
+| --- | --- | --- | --- |
+| 320×460 (SE 1-го поколения) | 521 | нет: видна нижняя кнопка | нет |
+| 375×548 (SE 2/3) | 530 | да | нет |
+| 390×664 (iPhone 12–15) | 576 | да | нет |
+| 430×746 (Plus/Max) | 656 | да | нет |
+| 1280×800 | 508 | да | нет |
+
+Уменьшенное движение: анимации постеров выключены (длительность 1e-6 с). Звук нигде не включается сам.
+
+```
+npm run check      → 0 ошибок линтера и типов; Test Files 29 passed (29), Tests 253 passed (253)
+npx next build     → успешно
+```
+
+Откат: `git revert` коммита задачи 09. Ключи `orders:email:*` можно удалить: «Find my order» просто перестанет находить
+старые заказы.
+
 ## Этап 5 — ревью Codex, круг 2 (13.12.2026): замечаний нет
 
 Круг на `8aa5eee`: «Didn't find any major issues». Автоматизируемые части Q02, Q03, Q05, Q07, Q08 переведены в

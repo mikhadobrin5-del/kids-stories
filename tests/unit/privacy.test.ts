@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { B2_ENV, shared as bucket } from "../helpers/fake-b2";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
+import { indexOrderEmail, requestOrderLinks } from "@/lib/lookup";
 import { DRAFT, type OrderContent, getOrder, listOrderIds, markErasing, orderForDraft, requeueErase, transition, unmarkErasing, updateOrder } from "@/lib/orders";
 import {
   deliveryLink,
@@ -258,6 +259,16 @@ describe("erasing an order (task 06)", () => {
     expect(await deliveryLink(id)).toBeNull();
     expect(await kv().get(DRAFT(DRAFT_ID, "single"))).toBeNull(); // the next checkout starts a new order
     expect((await startProduction(id)).ok).toBe(false);
+  });
+
+  it("\"Find my order\" forgets the address: the email list entry goes with the erase (task 09)", async () => {
+    await readyOrder();
+    await indexOrderEmail(id, "parent@site.test");
+    expect(await requestOrderLinks("parent@site.test")).toEqual([id]);
+    await eraseOrder(id, "parent asked");
+    expect(await requestOrderLinks("parent@site.test")).toEqual([]);
+    const keys = [...(kv() as unknown as { data: Map<string, unknown> }).data.keys()];
+    expect(keys.filter((k) => k.startsWith("orders:email:"))).toEqual([]);
   });
 
   it("an erase whose file deletion fails stays pending until it is finished (Codex review, stage 3 round 5)", async () => {

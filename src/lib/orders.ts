@@ -53,7 +53,9 @@ export type OutboxKind =
   | "customer-refunded"
   | "studio-late"
   | "studio-refund-failed"
-  | "studio-dispute";
+  | "studio-dispute"
+  // Task 09: "Find my order" sends the order's status page (and the movie's link) to the order's own address.
+  | "customer-lookup";
 
 /** Emails owed for this order. Written in the same atomic update as the event that causes them, so none is lost. */
 export type OutboxItem = {

@@ -19,6 +19,8 @@ export type Story = {
   slug: string;
   title: string;
   tagline: string;
+  /** Where the child goes, for a story's own landing page: "Watch your child step into …". */
+  world: string;
   cover: string; // emoji, shown until the story has a poster image
   /** The story's poster: the hero in this world, framed vertically. Painted once from a reference child. */
   poster: string;
@@ -42,6 +44,7 @@ export const STORIES: Story[] = [
     title: "Santa's Secret Helper",
     titleRu: "Секретный помощник Санты",
     tagline: "A sleigh ride, a broken toy machine, and the most magical Christmas Eve.",
+    world: "a magical Christmas Eve with Santa",
     cover: "🎅",
     image: "https://v3b.fal.media/files/b/0ab63ab1/31jVvUUf11uVppmZgxAqm_ZRB7RjpF.jpg",
     poster:
@@ -108,6 +111,7 @@ export const STORIES: Story[] = [
     title: "The Space Explorer",
     titleRu: "Космический путешественник",
     tagline: "A rocket, a lost little star, and a trip across the galaxy.",
+    world: "a rocket trip across the galaxy",
     cover: "🚀",
     image: "https://v3b.fal.media/files/b/0ab63abb/c4GXfSQvqphAokHyVo6f1_mMHLoPAT.jpg",
     poster:
@@ -165,6 +169,7 @@ export const STORIES: Story[] = [
     title: "The Ocean Quest",
     titleRu: "Морское приключение",
     tagline: "A dive to the bottom of the sea to save a coral city.",
+    world: "a coral city under the sea",
     cover: "🐠",
     image: "https://v3b.fal.media/files/b/0ab63ab1/IEs_LaJrlPznjJA27k3CM_xo96OyKZ.jpg",
     poster:
@@ -224,6 +229,7 @@ export const STORIES: Story[] = [
     title: "The Dino Valley Picnic",
     titleRu: "Пикник в долине динозавров",
     tagline: "A magic map, a hidden valley, and a dinosaur who needs a friend.",
+    world: "Dino Valley",
     cover: "🦕",
     image: "https://v3b.fal.media/files/b/0ab63ab1/oMcNFk_C1huiCF5TXJSQH_T3QBEgqM.jpg",
     poster:

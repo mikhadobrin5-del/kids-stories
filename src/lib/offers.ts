@@ -39,6 +39,8 @@ export const MOVIE = {
   voice: "Narrated with your child's name",
   music: "Original music",
   format: "HD 720p MP4 download + private viewing link",
+  /** Who the stories are for: the form takes ages under 1 to 12. */
+  ages: "For kids up to 12",
   deliveryHours: 48,
   refundDays: 14,
 } as const;
