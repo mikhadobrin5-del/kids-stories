@@ -80,7 +80,7 @@ describe("order desk access (tasks 05, 06)", () => {
     const withSecret = await load({ CRON_SECRET: "c-1" });
     expect((await withSecret.cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer x" } }))).status).toBe(404);
     const ok = await withSecret.cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }));
-    expect(await ok.json()).toEqual({ orders: 0, advanced: 0, emails: 0, erasures: 0, complete: true });
+    expect(await ok.json()).toEqual({ orders: 0, advanced: 0, emails: 0, erasures: 0, previewErasures: 0, complete: true });
   });
 
   it("the daily worker walks every paid order, not only the newest (Codex review, stage 3)", async () => {

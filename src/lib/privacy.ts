@@ -245,16 +245,74 @@ export async function previewJobErased(jobId: string): Promise<boolean> {
  * deletion, so each job is fenced first (the job poll checks the fence after storing and deletes its own copy),
  * then its stored result, named by the job id, is deleted whether or not the browser has its reference yet.
  */
-export async function erasePreview(refs: unknown[], jobs: unknown[] = []): Promise<EraseReport> {
+export async function erasePreview(refs: unknown[], jobs: unknown[] = []): Promise<EraseReport & { queued: number }> {
   const ok = refs.filter((r): r is string => isRef(r) && !isOrderRef(r)).slice(0, 40);
   const ids = [...new Set(jobs.filter((j): j is string => typeof j === "string" && JOB_ID.test(j)))].slice(0, 100);
   await Promise.all(ids.map((id) => kv().set(JOB_FENCE(id), "1", { ttlSeconds: JOB_FENCE_TTL })));
-  const removedVersions = await eraseStored(
-    ok.filter((r) => r.startsWith("b2:")),
-    undefined,
-    ids,
-  );
-  return { removedVersions, providerCopies: ok.filter((r) => !r.startsWith("b2:")).length + ids.length, at: new Date().toISOString() };
+  const stored = ok.filter((r) => r.startsWith("b2:"));
+  let removedVersions = 0;
+  let queued = 0;
+  try {
+    removedVersions = await eraseStored(stored, undefined, ids);
+  } catch (e) {
+    // Storage refused half-way: the daily cron finishes it (throws only if even the queue can't be written).
+    console.error("erase preview: storage failed, queued for the daily cron", e);
+    queued = await queuePreviewErase([...stored, ...ids]);
+  }
+  return { removedVersions, queued, providerCopies: ok.filter((r) => !r.startsWith("b2:")).length + ids.length, at: new Date().toISOString() };
+}
+
+// Preview files whose deletion storage refused: preview references ("b2:…") and job ids (their stored results).
+const PREVIEW_ERASING = "previews:erasing";
+const PREVIEW_ERASING_MAX = 5000;
+
+async function editPreviewQueue(change: (items: string[]) => string[]): Promise<void> {
+  for (let i = 0; i < 8; i++) {
+    const raw = await kv().get(PREVIEW_ERASING);
+    const items = raw ? (JSON.parse(raw) as string[]) : [];
+    const next = change(items);
+    if (JSON.stringify(next) === JSON.stringify(items)) return;
+    if (await kv().cas(PREVIEW_ERASING, raw, JSON.stringify(next))) return;
+  }
+  throw new Error("preview erase queue: too many concurrent updates");
+}
+
+async function queuePreviewErase(items: string[]): Promise<number> {
+  await editPreviewQueue((cur) => [...new Set([...items, ...cur])].slice(0, PREVIEW_ERASING_MAX));
+  return items.length;
+}
+
+const erasePreviewItem = (item: string) => (item.startsWith("b2:") ? eraseStored([item]) : eraseStored([], undefined, [item]));
+
+/**
+ * Deletes what a fenced preview job stored (every version, by its job id). When storage refuses, the job goes to
+ * the queue the daily cron works through, so the file never depends on the browser polling again.
+ */
+export async function dropPreviewJob(jobId: string): Promise<void> {
+  const id = jobId.toLowerCase();
+  try {
+    await erasePreviewItem(id);
+  } catch (e) {
+    console.error(`preview job ${id}: delete failed, queued for the daily cron`, e);
+    await queuePreviewErase([id]);
+  }
+}
+
+/** Retries queued preview deletions (daily cron). Returns how many it finished. */
+export async function finishPreviewErasures(): Promise<number> {
+  const raw = await kv().get(PREVIEW_ERASING);
+  const items = raw ? (JSON.parse(raw) as string[]) : [];
+  let done = 0;
+  for (const item of items.slice(0, 500)) {
+    try {
+      await erasePreviewItem(item);
+      await editPreviewQueue((cur) => cur.filter((x) => x !== item));
+      done++;
+    } catch (e) {
+      console.error(`preview erase ${item}: still failing`, e);
+    }
+  }
+  return done;
 }
 
 /** Creates (or returns) the family's private link to an approved movie. */

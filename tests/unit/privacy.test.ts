@@ -2,7 +2,16 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { B2_ENV, shared as bucket } from "../helpers/fake-b2";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { DRAFT, type OrderContent, getOrder, listOrderIds, markErasing, orderForDraft, requeueErase, transition, unmarkErasing, updateOrder } from "@/lib/orders";
-import { deliveryLink, eraseOrder, erasePreview, finishPendingErasures, movieForToken, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
+import {
+  deliveryLink,
+  eraseOrder,
+  erasePreview,
+  finishPendingErasures,
+  finishPreviewErasures,
+  movieForToken,
+  revokeDeliveryLink,
+  secureOrderFiles,
+} from "@/lib/privacy";
 import { type MediaInfo, type Provider, SHOT_MS, advance, approve, redo, startProduction } from "@/lib/production";
 import { eraseStored } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
@@ -510,6 +519,34 @@ describe("deleting a preview from the preview page (task 06)", () => {
     const other = await erasePreview([], ["../photos/x", 42, "previews/"]); // not job ids: ignored
     expect(other.removedVersions).toBe(0);
     expect(bucket.keys()).toContain(neighbour);
+  });
+
+  it("a late copy whose deletion storage refuses is queued and finished by the daily cron (Codex review, stage 3 round 10)", async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    vi.stubGlobal("fetch", async () => {
+      await gate;
+      return new Response(new Uint8Array([1, 2, 3]));
+    });
+    const polling = poll();
+    await new Promise((r) => setTimeout(r, 0));
+    await erasePreview([], [JOB]);
+    bucket.hooks.failDeletes = 1; // storage hiccups when the late copy deletes itself
+    release();
+    expect((await polling).status).toBe("failed");
+    expect(jobFiles()).toEqual([`previews/${JOB}.jpg`]); // still there, but queued
+    expect(await finishPreviewErasures()).toBe(1); // what the daily cron runs
+    expect(jobFiles()).toEqual([]);
+    expect(await finishPreviewErasures()).toBe(0);
+  });
+
+  it("a preview delete that storage refuses half-way is queued, not lost (Codex review, stage 3 round 10)", async () => {
+    bucket.hooks.failDeletes = 1;
+    const r = await erasePreview([`b2:${photo}`, `b2:${portrait}`]);
+    expect(r.queued).toBe(2);
+    expect(await finishPreviewErasures()).toBe(2);
+    expect(bucket.keys()).not.toContain(photo);
+    expect(bucket.keys()).not.toContain(portrait);
   });
 
   it("the endpoint refuses other sites and bad bodies", async () => {

@@ -138,7 +138,8 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   once. Only preview references are accepted; their random names are the proof of ownership. The browser also sends
   its job ids: each is fenced (`erased-job:<id>`, 32 days) and its result, stored as `previews/<job id>.<ext>`, is
   deleted by id; a `/api/job` poll that stores a result checks the fence afterwards and deletes its own copy, so a
-  scene still being collected during the delete is never kept.
+  scene still being collected during the delete is never kept. Deletions that storage refuses go to the
+  `previews:erasing` queue, which the daily cron works through (`finishPreviewErasures`).
 - **After payment** the webhook copies the photos, portrait and scenes into `orders/<order id>/` (server-side copy) and
   remembers the originals in `previewRefs`; production starts only from the order's own copies (`secureOrderFiles`).
   Done once (`filesSecuredAt`); until then every paid event, the status page, the daily cron and production start

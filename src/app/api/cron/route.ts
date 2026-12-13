@@ -3,7 +3,7 @@ import { falProvider } from "@/lib/fal-provider";
 import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
 import { PAID, getOrder, listOrderIds } from "@/lib/orders";
-import { finishPendingErasures, secureOrderFiles } from "@/lib/privacy";
+import { finishPendingErasures, finishPreviewErasures, secureOrderFiles } from "@/lib/privacy";
 import { ACTIVE, advance } from "@/lib/production";
 
 export const maxDuration = 300;
@@ -63,5 +63,10 @@ export async function GET(request: Request) {
     console.error("cron: erasures", e);
     return 0;
   });
-  return Response.json({ orders, advanced, emails, erasures, complete });
+  // Preview deletions ("Delete my photos") that storage refused.
+  const previewErasures = await finishPreviewErasures().catch((e) => {
+    console.error("cron: preview erasures", e);
+    return 0;
+  });
+  return Response.json({ orders, advanced, emails, erasures, previewErasures, complete });
 }
