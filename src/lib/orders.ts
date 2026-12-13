@@ -1,0 +1,156 @@
+import "server-only";
+import { randomBytes } from "node:crypto";
+import { kv } from "@/lib/kv";
+import { MOVIE, OFFERS, type OfferKey } from "@/lib/offers";
+
+// Orders live in our own store (Upstash Redis), keyed by an id we create before Stripe is involved.
+// Stripe only ever sees the order id and the price: the child's name, photos and pictures stay here.
+//
+// Life of an order:
+//   checkout ─▶ paid ─▶ queued ─▶ rendering ─▶ review ─▶ ready ─▶ delivered
+//      │ └──▶ payment_pending (bank transfers etc.) ─▶ paid | payment_failed
+//      └──▶ (session expired: stays "checkout", a new session can be opened)
+// plus refunded / cancelled, set by the team.
+
+export type OrderStatus =
+  | "checkout"
+  | "payment_pending"
+  | "payment_failed"
+  | "paid"
+  | "queued"
+  | "rendering"
+  | "review"
+  | "ready"
+  | "delivered"
+  | "refunded"
+  | "cancelled";
+
+/** Statuses that mean the family has paid (the movie is owed to them). */
+export const PAID: ReadonlySet<OrderStatus> = new Set(["paid", "queued", "rendering", "review", "ready", "delivered"]);
+
+export type OrderContent = {
+  story: string;
+  offer: OfferKey;
+  childName: string;
+  age: number | null;
+  relationship: string;
+  look: "real" | "toon";
+  email: string;
+  photoRefs: string[];
+  avatarRef: string;
+  sceneRefs: string[];
+};
+
+export type Order = OrderContent & {
+  v: 1;
+  id: string;
+  draftId: string;
+  status: OrderStatus;
+  amountCents: number;
+  currency: "usd";
+  consent: { version: string; at: string };
+  createdAt: string;
+  updatedAt: string;
+  paidAt: string | null;
+  /** Delivery deadline promised at checkout, set when the payment is confirmed. */
+  dueAt: string | null;
+  stripe: { sessionId: string; sessionUrl: string; expiresAt: number; attempt: number; paymentIntent: string; livemode: boolean | null };
+  history: { at: string; status: OrderStatus; note: string }[];
+};
+
+const ORDER = (id: string) => `order:${id}`;
+const DRAFT = (draftId: string, offer: OfferKey) => `draft-order:${draftId}:${offer}`;
+export const ORDER_ID = /^ord_[0-9a-f]{20}$/;
+export const DRAFT_ID = /^[0-9a-f-]{16,64}$/i;
+
+export const newOrderId = () => `ord_${randomBytes(10).toString("hex")}`;
+
+/** A short, readable order number for emails and the success page: "TM-1A2B-3C4D". */
+export const orderNumber = (id: string) => `TM-${id.slice(-8, -4).toUpperCase()}-${id.slice(-4).toUpperCase()}`;
+
+export async function getOrder(id: string): Promise<Order | null> {
+  if (!ORDER_ID.test(id)) return null;
+  const raw = await kv().get(ORDER(id));
+  return raw ? (JSON.parse(raw) as Order) : null;
+}
+
+/**
+ * Applies `change` to an order atomically (compare-and-set, retried on a concurrent write).
+ * `change` returns null to leave the order as it is. Returns the stored order, or null if it doesn't exist.
+ */
+export async function updateOrder(id: string, change: (o: Order) => Order | null): Promise<{ order: Order; changed: boolean } | null> {
+  for (let i = 0; i < 8; i++) {
+    const raw = await kv().get(ORDER(id));
+    if (!raw) return null;
+    const cur = JSON.parse(raw) as Order;
+    const next = change(structuredClone(cur));
+    if (!next) return { order: cur, changed: false };
+    next.updatedAt = new Date().toISOString();
+    if (await kv().cas(ORDER(id), raw, JSON.stringify(next))) return { order: next, changed: true };
+  }
+  throw new Error(`order ${id}: too many concurrent updates`);
+}
+
+/**
+ * The order for this draft and offer: the existing one, or a new one. Two clicks (or two tabs) at the same time
+ * get the same order, because the draft → order link is claimed with set-if-absent.
+ * An unpaid order takes the latest content (the family may have repainted scenes after cancelling).
+ */
+export async function orderForDraft(draftId: string, content: OrderContent, consentVersion: string, now = new Date()): Promise<Order> {
+  const candidate = newOrderId();
+  const link = DRAFT(draftId, content.offer);
+  const claimed = await kv().set(link, candidate, { onlyIfAbsent: true, ttlSeconds: 90 * 24 * 3600 });
+  const id = claimed ? candidate : ((await kv().get(link)) ?? candidate);
+  const at = now.toISOString();
+
+  if (claimed) {
+    const order: Order = {
+      v: 1,
+      id,
+      draftId,
+      status: "checkout",
+      ...content,
+      amountCents: OFFERS[content.offer].priceCents,
+      currency: "usd",
+      consent: { version: consentVersion, at },
+      createdAt: at,
+      updatedAt: at,
+      paidAt: null,
+      dueAt: null,
+      stripe: { sessionId: "", sessionUrl: "", expiresAt: 0, attempt: 0, paymentIntent: "", livemode: null },
+      history: [{ at, status: "checkout", note: "order created" }],
+    };
+    if (await kv().cas(ORDER(id), null, JSON.stringify(order))) return order;
+  }
+
+  // Someone else created it (a second click), or it exists from an earlier visit.
+  for (let i = 0; i < 20; i++) {
+    const r = await updateOrder(id, (o) =>
+      o.status === "checkout" || o.status === "payment_failed"
+        ? { ...o, ...content, amountCents: OFFERS[content.offer].priceCents, consent: { version: consentVersion, at } }
+        : null,
+    );
+    if (r) return r.order;
+    await new Promise((res) => setTimeout(res, 100)); // the first request is still writing it
+  }
+  throw new Error(`order ${id} for draft ${draftId} is missing`);
+}
+
+/** Moves an order to `status` with a history note, only from one of `from`. Returns whether it moved. */
+export async function transition(
+  id: string,
+  from: OrderStatus[],
+  status: OrderStatus,
+  note: string,
+  extra: (o: Order) => Partial<Order> = () => ({}),
+): Promise<{ order: Order | null; moved: boolean }> {
+  const r = await updateOrder(id, (o) => {
+    if (!from.includes(o.status)) return null;
+    const at = new Date().toISOString();
+    return { ...o, ...extra(o), status, history: [...o.history, { at, status, note }] };
+  });
+  return { order: r?.order ?? null, moved: r?.changed ?? false };
+}
+
+/** Deadline for an order paid at `paidAt`. */
+export const dueFrom = (paidAt: Date) => new Date(paidAt.getTime() + MOVIE.deliveryHours * 3600_000).toISOString();

@@ -32,6 +32,9 @@ export function dailyCapCents(pot: Pot): number {
 const day = (now = new Date()) => now.toISOString().slice(0, 10);
 const TTL = 2 * 24 * 3600;
 
+/** A reservation remembers where it was made (which store, which day), so money goes back to the same place. */
+export type Reservation = { pot: Pot; key: string; cents: number; store: Kv; released: number };
+
 async function reserveIn(store: Kv, key: string, cents: number, cap: number): Promise<boolean> {
   const total = await store.incrBy(key, cents, TTL);
   if (total <= cap) return true;
@@ -40,30 +43,34 @@ async function reserveIn(store: Kv, key: string, cents: number, cap: number): Pr
 }
 
 /**
- * Reserves `cents` from today's pot. Returns false when that would go over the ceiling.
+ * Reserves `cents` from today's pot, or returns null when that would go over the ceiling.
  * If the shared store is unreachable, an in-memory counter takes over (per instance) rather than
  * either refusing everyone or spending without any ceiling.
  */
-export async function reserve(pot: Pot, cents: number, now = new Date()): Promise<boolean> {
-  if (cents <= 0) return true;
-  const cap = dailyCapCents(pot);
-  if (cents > cap) return false;
+export async function reserve(pot: Pot, cents: number, now = new Date()): Promise<Reservation | null> {
   const key = `budget:${pot}:${day(now)}`;
+  const res = (store: Kv): Reservation => ({ pot, key, cents, store, released: 0 });
+  if (cents <= 0) return res(fallbackKv);
+  const cap = dailyCapCents(pot);
+  if (cents > cap) return null;
+  const shared = kv();
   try {
-    return await reserveIn(kv(), key, cents, cap);
+    return (await reserveIn(shared, key, cents, cap)) ? res(shared) : null;
   } catch (e) {
     console.error("budget store unavailable, using the local counter", e);
-    return reserveIn(fallbackKv, key, cents, cap);
+    return (await reserveIn(fallbackKv, key, cents, cap)) ? res(fallbackKv) : null;
   }
 }
 
-/** Gives back a reservation for a call that never reached fal (it failed before submitting). */
-export async function refund(pot: Pot, cents: number, now = new Date()): Promise<void> {
-  if (cents <= 0) return;
-  const key = `budget:${pot}:${day(now)}`;
-  await kv()
-    .incrBy(key, -cents, TTL)
-    .catch(() => fallbackKv.incrBy(key, -cents, TTL));
+/**
+ * Gives back part (or all) of a reservation, for calls that certainly never reached fal. Goes to the same store
+ * and the same day's counter as the reservation, and never gives back more than was reserved.
+ */
+export async function release(r: Reservation, cents = r.cents): Promise<void> {
+  const amount = Math.min(cents, r.cents - r.released);
+  if (amount <= 0) return;
+  r.released += amount;
+  await r.store.incrBy(r.key, -amount, TTL).catch((e) => console.error("budget release failed", r.key, e));
 }
 
 /** What a pot has spent today, in cents (for the team's own checks). */
@@ -72,4 +79,9 @@ export async function spentToday(pot: Pot, now = new Date()): Promise<number> {
     .get(`budget:${pot}:${day(now)}`)
     .catch(() => null);
   return Number(v ?? 0);
+}
+
+/** True when fal certainly did not accept a job: it answered with an HTTP error status. Network errors are uncertain. */
+export function notSubmitted(e: unknown): boolean {
+  return typeof (e as { status?: unknown } | null)?.status === "number";
 }

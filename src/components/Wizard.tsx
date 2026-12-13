@@ -8,6 +8,7 @@ import Trailer, { type TrailerFrame } from "@/components/Trailer";
 import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSale, perMovie, usd } from "@/lib/offers";
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
+import { CONSENT_VERSION, consentText } from "@/lib/consent";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -41,6 +42,8 @@ type Narration = { lang: Lang; name: string; voice: string; urls: string[] };
 // Everything needed to pick up where the parent left off (refresh, back from checkout, came back later).
 type Draft = {
   v: 3;
+  /** Random id of this draft: the server keeps one order (and one open checkout) per draft. */
+  id: string;
   step: number;
   name: string;
   /** Age in years (half-year steps; 0.5 = under one), or null when not given (older drafts). */
@@ -79,6 +82,7 @@ type Draft = {
 
 const blank = (): Draft => ({
   v: 3,
+  id: "",
   step: 1,
   name: "",
   age: null,
@@ -172,6 +176,7 @@ async function postJson<T>(url: string, body: unknown): Promise<T> {
 }
 
 async function waitFor(requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
+  if (!requestId) throw new JobFailed("This picture couldn't be sent to the studio."); // the server couldn't submit it
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     await sleep(kind === "video" ? 5000 : 2500);
@@ -689,16 +694,19 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   async function checkout() {
     setPaying(true);
     setPayError("");
+    if (!dRef.current.id) update({ id: crypto.randomUUID() });
     const c = dRef.current;
     try {
       const { url } = await postJson<{ url: string }>("/api/checkout", {
+        draftId: c.id,
         story: story.slug,
         offer: c.offer,
         childName: c.name.trim(),
         relationship: c.relationship,
-        occasion: c.occasion,
         age: c.age,
         email: c.email.trim(),
+        consent: c.consent,
+        consentVersion: CONSENT_VERSION,
         photoRefs: c.photoRefs,
         look: c.look,
         avatarRef: c.avatar?.ref,
@@ -1387,10 +1395,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
               checked={d.consent}
               onChange={(e) => update({ consent: e.target.checked })}
             />
-            <span className="text-sm">
-              I&apos;m {childName}&apos;s parent, grandparent or guardian, or I have their permission to use these photos to create the
-              movie.
-            </span>
+            <span className="text-sm">{consentText(childName)}</span>
           </label>
           <p className="text-sm text-muted">
             🔒 Used only for this movie. Never shared or used to train AI. Deleted automatically within 31 days.{" "}

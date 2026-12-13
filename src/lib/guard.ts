@@ -1,5 +1,5 @@
 import "server-only";
-import { type Pot, refund, reserve } from "@/lib/budget";
+import { type Pot, notSubmitted, release, reserve } from "@/lib/budget";
 import { isStudio } from "@/lib/studio";
 
 // Lightweight abuse protection for the endpoints that spend money (AI generations).
@@ -67,7 +67,17 @@ export function guard(request: Request, action: keyof typeof LIMITS): Response |
   return null;
 }
 
-export type Admission = { refused: Response } | { refused: null; giveBack: () => Promise<void> };
+export type Ticket = {
+  refused: null;
+  /** Gives back `cents` (default: everything) for work that certainly never reached fal. */
+  giveBack: (cents?: number) => Promise<void>;
+  /**
+   * Submits several paid jobs, each costing `unitCents`. Jobs fal accepted keep their money; jobs fal refused with an
+   * HTTP error give theirs back; jobs whose fate is unknown (network error) keep it, to stay under the ceiling.
+   */
+  settle: <T>(unitCents: number, jobs: Promise<T>[]) => Promise<{ ok: T[]; failed: unknown[]; each: (T | null)[] }>;
+};
+export type Admission = { refused: Response } | Ticket;
 
 const OVER: Record<Pot, string> = {
   free: "We've made all of today's free previews. Please come back tomorrow: everything you entered is saved on this device.",
@@ -76,7 +86,7 @@ const OVER: Record<Pot, string> = {
 
 /**
  * For endpoints that spend money: same-origin and per-IP limits (guard), the studio key for studio tools,
- * then a reservation of `cents` from today's budget. Call `giveBack()` if the paid call is never submitted.
+ * then a reservation of `cents` from today's budget.
  */
 export async function admit(request: Request, action: keyof typeof LIMITS, pot: Pot, cents: number): Promise<Admission> {
   const refused = guard(request, action);
@@ -84,8 +94,18 @@ export async function admit(request: Request, action: keyof typeof LIMITS, pot: 
   if (pot === "studio" && !isStudio(request)) {
     return { refused: Response.json({ error: "The studio is locked. Open /studio and enter the studio key.", code: "studio_locked" }, { status: 401 }) };
   }
-  if (!(await reserve(pot, cents))) {
-    return { refused: Response.json({ error: OVER[pot], code: "daily_limit" }, { status: 503 }) };
-  }
-  return { refused: null, giveBack: () => refund(pot, cents).catch(() => undefined) };
+  const reservation = await reserve(pot, cents);
+  if (!reservation) return { refused: Response.json({ error: OVER[pot], code: "daily_limit" }, { status: 503 }) };
+  return {
+    refused: null,
+    giveBack: (c?: number) => release(reservation, c),
+    settle: async (unitCents, jobs) => {
+      const results = await Promise.allSettled(jobs);
+      const ok = results.flatMap((r) => (r.status === "fulfilled" ? [r.value] : []));
+      const failed = results.flatMap((r) => (r.status === "rejected" ? [r.reason] : []));
+      const certain = failed.filter(notSubmitted).length;
+      if (certain) await release(reservation, unitCents * certain);
+      return { ok, failed, each: results.map((r) => (r.status === "fulfilled" ? r.value : null)) };
+    },
+  };
 }

@@ -1,19 +1,32 @@
 import { describe, expect, it } from "vitest";
-import { sales } from "@/lib/sales";
+import { liveMode, sales } from "@/lib/sales";
 
 const env = (e: Record<string, string>) => e as NodeJS.ProcessEnv;
+const OPEN = { STRIPE_SECRET_KEY: "sk_test_x", STRIPE_WEBHOOK_SECRET: "whsec_x", KV_REST_API_URL: "https://kv.test" };
+const support = "help@thatsme.test";
 
-describe("sales gate (task 01)", () => {
+describe("sales gate (tasks 01, 04)", () => {
   it("is closed without Stripe", () => {
-    expect(sales(env({}), "help@thatsme.test")).toEqual({ open: false, reason: "no_payments" });
+    expect(sales(env({}), support)).toEqual({ open: false, reason: "no_payments" });
+  });
+  it("is closed without a webhook secret: payments could never be confirmed", () => {
+    expect(sales(env({ ...OPEN, STRIPE_WEBHOOK_SECRET: "" }), support)).toEqual({ open: false, reason: "no_webhook" });
+  });
+  it("is closed without the shared order store", () => {
+    expect(sales(env({ ...OPEN, KV_REST_API_URL: "" }), support)).toEqual({ open: false, reason: "no_store" });
+    expect(sales(env({ ...OPEN, KV_REST_API_URL: "", UPSTASH_REDIS_REST_URL: "https://kv.test" }), support)).toEqual({ open: true });
   });
   it("is closed without a real support address", () => {
-    expect(sales(env({ STRIPE_SECRET_KEY: "sk_test_x" }), null)).toEqual({ open: false, reason: "no_support" });
+    expect(sales(env(OPEN), null)).toEqual({ open: false, reason: "no_support" });
   });
   it("can be paused with a kill switch", () => {
-    expect(sales(env({ STRIPE_SECRET_KEY: "sk_test_x", SALES_PAUSED: "1" }), "help@thatsme.test")).toEqual({ open: false, reason: "paused" });
+    expect(sales(env({ ...OPEN, SALES_PAUSED: "1" }), support)).toEqual({ open: false, reason: "paused" });
   });
-  it("opens when payments and support are in place", () => {
-    expect(sales(env({ STRIPE_SECRET_KEY: "sk_test_x" }), "help@thatsme.test")).toEqual({ open: true });
+  it("opens when everything is in place", () => {
+    expect(sales(env(OPEN), support)).toEqual({ open: true });
+  });
+  it("knows live keys from Sandbox keys", () => {
+    expect(liveMode(env({ STRIPE_SECRET_KEY: "sk_test_x" }))).toBe(false);
+    expect(liveMode(env({ STRIPE_SECRET_KEY: "rk_live_x" }))).toBe(true);
   });
 });

@@ -37,39 +37,35 @@ export async function POST(request: Request) {
   const look = parseLook(body?.look);
   const age = parseAge(body?.age);
 
+  let fal: ReturnType<typeof falClient>;
+  let avatarUrl: string;
+  let photoUrls: string[];
   try {
-    const [avatarUrl, ...photoUrls] = await Promise.all([body.avatarRef, ...photos].map((r) => toUrl(r)));
-    const fal = falClient();
-    if (poster) {
-      const job = await fal.queue.submit(IMAGE_MODEL, {
-        input: {
-          prompt: posterPrompt(story.poster, story.outfit, look, photoUrls.length, age),
-          image_urls: [avatarUrl, ...photoUrls],
-          aspect_ratio: "3:4",
-          num_images: 1,
-          output_format: "jpeg",
-        },
-      });
-      return Response.json({ jobs: [{ key: "poster", requestId: job.request_id }] });
-    }
-    const jobs = await Promise.all(
-      (only ?? story.scenes).map(async (scene) => {
-        const job = await fal.queue.submit(IMAGE_MODEL, {
-          input: {
-            prompt: scenePrompt(scene.prompt, story.outfit, look, photoUrls.length, age),
-            image_urls: [avatarUrl, ...photoUrls],
-            aspect_ratio: "21:9",
-            num_images: 1,
-            output_format: "jpeg",
-          },
-        });
-        return { key: scene.key, requestId: job.request_id };
-      }),
-    );
-    return Response.json({ jobs });
+    fal = falClient();
+    [avatarUrl, ...photoUrls] = await Promise.all([body.avatarRef, ...photos].map((r) => toUrl(r)));
   } catch (e) {
-    console.error("scene submit failed", e);
-    await ticket.giveBack();
+    console.error("scenes: could not prepare", e);
+    await ticket.giveBack(); // nothing was sent to fal
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
+  const paint = (prompt: string, aspect: "3:4" | "21:9") =>
+    fal.queue.submit(IMAGE_MODEL, {
+      input: { prompt, image_urls: [avatarUrl, ...photoUrls], aspect_ratio: aspect, num_images: 1, output_format: "jpeg" },
+    });
+
+  if (poster) {
+    const { each } = await ticket.settle(COST_CENTS.image, [paint(posterPrompt(story.poster, story.outfit, look, photoUrls.length, age), "3:4")]);
+    if (!each[0]) return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
+    return Response.json({ jobs: [{ key: "poster", requestId: each[0].request_id }] });
+  }
+  const scenes = only ?? story.scenes;
+  const { each, failed } = await ticket.settle(
+    COST_CENTS.image,
+    scenes.map((scene) => paint(scenePrompt(scene.prompt, story.outfit, look, photoUrls.length, age), "21:9")),
+  );
+  if (failed.length) console.error("scene submit failed", failed.length, "of", scenes.length, failed[0]);
+  // Scenes fal accepted are paid for, so hand them over; a scene that couldn't be sent has an empty requestId
+  // and shows as "will be painted for the full movie" (it can be repainted on its own).
+  if (!each.some(Boolean)) return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
+  return Response.json({ jobs: scenes.map((scene, i) => ({ key: scene.key, requestId: each[i]?.request_id ?? "" })) });
 }

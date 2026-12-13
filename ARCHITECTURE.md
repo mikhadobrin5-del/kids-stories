@@ -14,7 +14,8 @@ State as of 2026-12-13: `main` at PR #7 plus branch `audit/p0` (launch audit sta
 | Email | Resend (only from the Stripe webhook today) |
 | Tests | Vitest, Node environment, no network (`tests/`) |
 
-There is no database. The family's work in progress (the "draft") lives in the browser's `localStorage`.
+Orders, spend counters and webhook bookkeeping live in Upstash Redis (`src/lib/kv.ts`). The family's work in
+progress (the "draft") lives in the browser's `localStorage`.
 
 ## Routes
 
@@ -45,23 +46,26 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/studio/voice` | Narrates every scene with the child's name (EN or RU) | studio 2¢ × lines | voice 12 |
 | `/api/studio/music` | Composes a story soundtrack once (then pinned in `stories.ts`) | studio 120¢ | music 3 |
 | `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
-| `/api/checkout` | Creates a Stripe Checkout Session, only while sales are open (else 503) | — | checkout 30 |
-| `/api/stripe/webhook` | Verifies the signature; on `checkout.session.completed` logs the order and emails studio + customer | — | — |
+| `/api/checkout` | Creates or resumes the order for this draft and its Checkout Session, only while sales are open (else 503) | — | checkout 30 |
+| `/api/stripe/webhook` | Verifies, de-duplicates and applies Checkout events to the order (see "Orders and payments") | — | — |
 
 ### Spend control (task 01)
 
 - `src/lib/budget.ts` keeps two daily pots in US cents: `free` (`DAILY_BUDGET_USD`, default $10) and `studio`
   (`DAILY_STUDIO_BUDGET_USD`, default $15). Keys `budget:<pot>:<UTC date>`, kept 2 days.
 - A request reserves its estimated cost (`COST_CENTS`) before the fal call. Over the ceiling it gets
-  503 `daily_limit` and the reservation is returned. If the fal submit throws, the route gives the reservation back.
+  503 `daily_limit`. A reservation remembers its store and day; money goes back only for work fal certainly never
+  received (failure before the submit, or an HTTP error from fal). Accepted jobs and network errors keep their
+  reservation. In a batch (scenes, portrait variants) accepted jobs are handed over even if others failed.
 - The counters live in the shared store (`src/lib/kv.ts`: Upstash Redis REST when `KV_REST_API_URL`/`TOKEN` are set,
   otherwise an in-memory store per instance). If Redis is down, a local counter takes over rather than failing open.
 - Studio tools need the studio cookie when `STUDIO_KEY` is set (`src/lib/studio.ts`, page `/studio`).
 
 ### Sales gate (tasks 01–03)
 
-`sales()` in `src/lib/sales.ts` is open only with `STRIPE_SECRET_KEY` **and** a real `NEXT_PUBLIC_SUPPORT_EMAIL`
-(placeholder domains count as unset), and not `SALES_PAUSED=1`. Closed: every price carries "Ordering isn't open yet",
+`sales()` in `src/lib/sales.ts` is open only with `STRIPE_SECRET_KEY`, `STRIPE_WEBHOOK_SECRET`, the shared store
+(`KV_REST_API_URL`) **and** a real `NEXT_PUBLIC_SUPPORT_EMAIL` (placeholder domains count as unset), and not
+`SALES_PAUSED=1`. Closed: every price carries "Ordering isn't open yet",
 the order button is disabled, and `/api/checkout` answers 503 without calling Stripe. What one movie contains
 (`MOVIE` in `src/lib/offers.ts`) is shown next to every price. The 3-movie pack is off unless
 `NEXT_PUBLIC_PACK_ENABLED=1`; checkout refuses it while off.
@@ -110,7 +114,8 @@ A studio film is about $3 (6 × $0.42 shots + stills + voice); video is ~85 % of
 | Draft (name, age, email, refs, job ids) | Browser `localStorage` | 7 days, cleared after a paid order |
 | Original photos | B2 `photos/<uuid>.jpg` (private) or fal storage | B2 lifecycle rule; fal upload `expiresIn: 30d` |
 | Generated stills, clips, audio | B2 `previews/<job id>.<ext>` or the fal result URL | B2 lifecycle; fal default (not set) |
-| Order | Stripe Checkout Session metadata (story, offer, child's name, age, refs) | Stripe |
+| Order (child's name, age, email, refs, consent, status history) | Upstash Redis `order:<id>` | No expiry yet (retention is task 06) |
+| Draft → order link, processed Stripe events, sent-email markers | Upstash Redis | 90 days / 30 days / 400 days |
 
 Asset references between browser and server are `b2:<key>` (signed URLs on demand, never B2 credentials in the
 browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
@@ -118,17 +123,44 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
 **Gap 06 / R8:** B2 is not configured in Vercel today, so every photo and result is a public `fal.media` URL.
 Consent version is not stored, there is no deletion path, and the Privacy page lists providers "for example".
 
-## Payments today
+## Orders and payments (task 04)
 
-1. `/api/checkout` validates the order (zod), builds one line item from `OFFERS` and puts the whole order in
-   the session metadata.
-2. Stripe redirects to `/success?session_id=…`, which retrieves the session and shows it when `payment_status = paid`.
-3. `/api/stripe/webhook` verifies the signature on the raw body and, on `checkout.session.completed`, logs the order
-   and sends two emails through Resend.
+```
+wizard ──POST /api/checkout──▶ order in our store (status "checkout") ──▶ Stripe Checkout Session (order id + price only)
+                                                                                 │
+Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic status change ──▶ after the response: emails (once each)
+/success?session_id=… or ?order=… ──▶ reads the status from our store (never confirms payment itself)
+```
 
-**Gap 04 / R2, R3:** no server-side order id or order store, no idempotency (every click is a new session), the
-child's name and photo links go to Stripe, no amount/currency/mode checks, no event de-duplication, no async payment
-events, no order status, and the emails are sent inline from the webhook.
+- **Order store** (`src/lib/orders.ts`): JSON at `order:<id>` in Upstash Redis; ids `ord_<20 hex>`, shown to
+  families as `TM-XXXX-XXXX`. Every update is a compare-and-set (`kv.cas`, a Lua script on Redis), retried on
+  conflict, so concurrent webhooks or clicks can't overwrite each other.
+- **One order per draft**: the browser sends a random `draftId`; `draft-order:<draftId>:<offer>` is claimed with
+  set-if-absent, so simultaneous clicks or two tabs share one order. An unpaid order takes the latest content.
+- **One open session per order**: an open session (more than 2 minutes left) is reused; otherwise a new one is created
+  with idempotency key `checkout:<order id>:<attempt>`, so concurrent requests get the same session from Stripe.
+  Sessions expire after 30 minutes. Promotion codes are off (amounts must match exactly).
+- **Stripe sees no child data**: metadata is `order_id`, `offer`, `brand`; the product name is the story title.
+  The child's name, photos and scenes stay in our store. The parent's email goes to Stripe for the receipt.
+- **Webhook**: signature on the raw body; events from the other mode (live vs Sandbox, from the key prefix) are
+  ignored; `stripe-event:<id>` is recorded only after successful handling (failures answer 500 so Stripe retries).
+  The session must match the order's amount, currency and mode.
+
+| Event | From | To |
+| --- | --- | --- |
+| `checkout.session.completed`, `payment_status=paid` | checkout, payment_pending, payment_failed | paid (+ `paidAt`, `dueAt` = +48 h) |
+| `checkout.session.completed`, unpaid | checkout, payment_failed | payment_pending |
+| `checkout.session.async_payment_succeeded` | checkout, payment_pending, payment_failed | paid |
+| `checkout.session.async_payment_failed` | checkout, payment_pending | payment_failed |
+| `checkout.session.expired` | checkout | checkout (the stored session is forgotten) |
+
+  Only the request whose compare-and-set moved the order to `paid` runs `notifyPaid` (`src/lib/fulfil.ts`), after the
+  response (`after()`). Each email is also claimed with `email:<order>:<kind>` set-if-absent. Emails need
+  `RESEND_API_KEY` + `EMAIL_FROM`; Preview deployments without them send nothing.
+- **Statuses after payment** (queued → rendering → review → ready → delivered, refunded, cancelled) are defined;
+  the production queue that moves them is task 05.
+- **Consent**: the photo-permission wording has a version (`src/lib/consent.ts`); checkout requires the current one
+  and stores it with the time on the order.
 
 ## Environment variables
 

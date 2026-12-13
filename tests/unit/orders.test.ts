@@ -1,0 +1,58 @@
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { MemoryKv, setKvForTests } from "@/lib/kv";
+import { type OrderContent, getOrder, orderForDraft, orderNumber, transition } from "@/lib/orders";
+
+const content: OrderContent = {
+  story: "dino-valley",
+  offer: "single",
+  childName: "Zorbalina",
+  age: 3,
+  relationship: "Dad",
+  look: "toon",
+  email: "parent@site.test",
+  photoRefs: ["https://v3.fal.media/files/p.jpg"],
+  avatarRef: "https://v3.fal.media/files/a.jpg",
+  sceneRefs: ["https://v3.fal.media/files/s1.jpg"],
+};
+const draft = "0123456789abcdef0123";
+
+beforeEach(() => setKvForTests(new MemoryKv()));
+afterEach(() => setKvForTests(null));
+
+describe("orders (task 04)", () => {
+  it("creates one order per draft and offer, even for simultaneous requests", async () => {
+    const orders = await Promise.all(Array.from({ length: 6 }, () => orderForDraft(draft, content, "v1")));
+    expect(new Set(orders.map((o) => o.id)).size).toBe(1);
+    const o = orders[0];
+    expect(o.id).toMatch(/^ord_[0-9a-f]{20}$/);
+    expect(o).toMatchObject({ status: "checkout", amountCents: 3900, currency: "usd", consent: { version: "v1" } });
+    expect(orderNumber(o.id)).toMatch(/^TM-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  });
+  it("takes the latest content while unpaid, and never changes a paid order", async () => {
+    const o = await orderForDraft(draft, content, "v1");
+    const updated = await orderForDraft(draft, { ...content, sceneRefs: ["https://v3.fal.media/files/s2.jpg"] }, "v1");
+    expect(updated.id).toBe(o.id);
+    expect(updated.sceneRefs).toEqual(["https://v3.fal.media/files/s2.jpg"]);
+    await transition(o.id, ["checkout"], "paid", "test");
+    const after = await orderForDraft(draft, { ...content, childName: "Other" }, "v1");
+    expect(after.status).toBe("paid");
+    expect(after.childName).toBe("Zorbalina");
+  });
+  it("moves status only from the allowed states, once, under concurrency", async () => {
+    const o = await orderForDraft(draft, content, "v1");
+    const results = await Promise.all(Array.from({ length: 5 }, () => transition(o.id, ["checkout"], "paid", "race")));
+    expect(results.filter((r) => r.moved)).toHaveLength(1);
+    const stored = await getOrder(o.id);
+    expect(stored?.status).toBe("paid");
+    expect(stored?.history.filter((h) => h.status === "paid")).toHaveLength(1);
+    expect((await transition(o.id, ["checkout"], "payment_pending", "late")).moved).toBe(false);
+  });
+  it("keeps every concurrent change (compare-and-set retries)", async () => {
+    const o = await orderForDraft(draft, content, "v1");
+    await Promise.all(Array.from({ length: 6 }, (_, i) => transition(o.id, ["checkout"], "checkout", `note ${i}`)));
+    expect((await getOrder(o.id))?.history).toHaveLength(7);
+  });
+  it("ignores malformed ids", async () => {
+    expect(await getOrder("ord_../../x")).toBeNull();
+  });
+});

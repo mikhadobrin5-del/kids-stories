@@ -24,14 +24,24 @@ export async function POST(request: Request) {
   const ticket = await admit(request, long ? "film" : "clip", long ? "studio" : "free", long ? COST_CENTS.clip10 : COST_CENTS.clip5);
   if (ticket.refused) return ticket.refused;
 
+  let fal: ReturnType<typeof falClient>;
+  let imageUrl: string;
   try {
-    const job = await falClient().queue.submit(VIDEO_MODEL, {
-      input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look), parseAge(body?.age)), image_url: await toUrl(body.imageRef), duration: long ? "10" : "5" },
-    });
-    return Response.json({ requestId: job.request_id });
+    fal = falClient();
+    imageUrl = await toUrl(body.imageRef);
   } catch (e) {
-    console.error("clip submit failed", e);
-    await ticket.giveBack();
+    console.error("clip: could not prepare", e);
+    await ticket.giveBack(); // nothing was sent to fal
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
+  const { each, failed } = await ticket.settle(long ? COST_CENTS.clip10 : COST_CENTS.clip5, [
+    fal.queue.submit(VIDEO_MODEL, {
+      input: { prompt: clipPrompt(scene.prompt, parseLook(body?.look), parseAge(body?.age)), image_url: imageUrl, duration: long ? "10" : "5" },
+    }),
+  ]);
+  if (!each[0]) {
+    console.error("clip submit failed", failed[0]);
+    return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
+  }
+  return Response.json({ requestId: each[0].request_id });
 }

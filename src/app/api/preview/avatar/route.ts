@@ -22,27 +22,33 @@ export async function POST(request: Request) {
   const look = parseLook(body?.look);
   const age = parseAge(body?.age);
 
+  let fal: ReturnType<typeof falClient>;
+  let imageUrls: string[];
   try {
-    const fal = falClient();
-    const imageUrls = await Promise.all(refs.map((r) => toUrl(r)));
-    const jobs = await Promise.all(
-      Array.from({ length: count }, () =>
-        fal.queue.submit(IMAGE_MODEL, {
-          input: {
-            prompt: avatarPrompt(look, refs.length, age),
-            image_urls: imageUrls,
-            aspect_ratio: "3:4",
-            num_images: 1,
-            output_format: "jpeg",
-          },
-        }),
-      ),
-    );
-    const requestIds = jobs.map((j) => j.request_id);
-    return Response.json({ requestId: requestIds[0], requestIds });
+    fal = falClient();
+    imageUrls = await Promise.all(refs.map((r) => toUrl(r)));
   } catch (e) {
-    console.error("avatar submit failed", e);
-    await ticket.giveBack();
+    console.error("avatar: could not prepare", e);
+    await ticket.giveBack(); // nothing was sent to fal
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
+  const { ok: jobs, failed } = await ticket.settle(
+    COST_CENTS.image,
+    Array.from({ length: count }, () =>
+      fal.queue.submit(IMAGE_MODEL, {
+        input: {
+          prompt: avatarPrompt(look, refs.length, age),
+          image_urls: imageUrls,
+          aspect_ratio: "3:4",
+          num_images: 1,
+          output_format: "jpeg",
+        },
+      }),
+    ),
+  );
+  // Variants fal accepted are paid for: hand them over even if others failed.
+  if (failed.length) console.error("avatar submit failed", failed.length, "of", count, failed[0]);
+  if (!jobs.length) return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
+  const requestIds = jobs.map((j) => j.request_id);
+  return Response.json({ requestId: requestIds[0], requestIds });
 }
