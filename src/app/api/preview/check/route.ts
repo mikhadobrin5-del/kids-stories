@@ -22,7 +22,8 @@ export async function POST(request: Request) {
         prompt: FACE_CHECK_PROMPT(photos.length),
         image_urls: urls,
         temperature: 0,
-        max_tokens: 120,
+        max_tokens: 2000,
+        reasoning: true, // the endpoint requires it for current Gemini models
       },
     });
     const out = (r.data as { output?: string })?.output ?? "";

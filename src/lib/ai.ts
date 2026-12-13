@@ -113,8 +113,10 @@ export const FACE_CHECK_PROMPT = (photos: number) =>
   "Score from 0 to 10: 10 = unmistakably the same child, 7 = clearly the same child, 5 = could be a sibling, 3 = a different child who looks similar, 0 = a different child. " +
   'Answer with JSON only, like {"score": 7, "why": "nose and hair match, face a bit wider"}.';
 
+/** The last {"score": n} in the answer (any reasoning comes before the final JSON). */
 export function parseFaceScore(text: string): number | null {
-  const m = /"score"\s*:\s*(\d+(?:\.\d+)?)/.exec(text) ?? /\b(\d+(?:\.\d+)?)\s*\/\s*10\b/.exec(text);
+  const all = [...text.matchAll(/"score"\s*:\s*(\d+(?:\.\d+)?)/g)];
+  const m = all.at(-1) ?? /\b(\d+(?:\.\d+)?)\s*\/\s*10\b/.exec(text);
   const n = m ? Number(m[1]) : NaN;
   return Number.isFinite(n) && n >= 0 && n <= 10 ? n : null;
 }
