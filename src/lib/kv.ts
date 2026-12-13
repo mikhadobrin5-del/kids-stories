@@ -21,8 +21,11 @@ export interface Kv {
   /** Sets a value. With `onlyIfAbsent`, returns false (and changes nothing) when the key exists. */
   set(key: string, value: string, opts?: { ttlSeconds?: number; onlyIfAbsent?: boolean }): Promise<boolean>;
   del(key: string): Promise<void>;
-  /** Writes `next` only if the current value is exactly `expected` (null = the key is absent). Returns whether it wrote. */
-  cas(key: string, expected: string | null, next: string): Promise<boolean>;
+  /**
+   * Writes `next` only if the current value is exactly `expected` (null = the key is absent); `next` null deletes the
+   * key. Returns whether it wrote.
+   */
+  cas(key: string, expected: string | null, next: string | null): Promise<boolean>;
   /**
    * Runs the steps as one atomic operation (one Redis script): a "counted once" marker is never stored without its
    * counters, and a call whose answer was lost applied all of it or nothing, so calling again is safe. Returns
@@ -72,10 +75,11 @@ export class MemoryKv implements Kv {
     this.data.clear();
   }
 
-  async cas(key: string, expected: string | null, next: string): Promise<boolean> {
+  async cas(key: string, expected: string | null, next: string | null): Promise<boolean> {
     const cur = this.live(key)?.value ?? null;
     if (cur !== expected) return false;
-    this.data.set(key, { value: next, expires: Infinity });
+    if (next === null) this.data.delete(key);
+    else this.data.set(key, { value: next, expires: Infinity });
     return true;
   }
 
@@ -96,14 +100,19 @@ export class MemoryKv implements Kv {
   }
 }
 
-// Compare-and-set in one atomic step on the Redis server. ARGV[1] = "1" when a current value is expected.
+// Compare-and-set in one atomic step on the Redis server. ARGV[1] = "1" when a current value is expected; ARGV[4] = "1"
+// deletes the key instead of writing ARGV[3].
 const CAS_SCRIPT = `local cur = redis.call('GET', KEYS[1])
 if ARGV[1] == '1' then
   if cur ~= ARGV[2] then return 0 end
 elseif cur then
   return 0
 end
-redis.call('SET', KEYS[1], ARGV[3])
+if ARGV[4] == '1' then
+  redis.call('DEL', KEYS[1])
+else
+  redis.call('SET', KEYS[1], ARGV[3])
+end
 return 1`;
 
 // `apply` in one script, so Redis runs it atomically. Keys come in order (each step: its `when` key and its `once`
@@ -188,8 +197,8 @@ export class RestKv implements Kv {
     await this.pipeline([["DEL", key]]);
   }
 
-  async cas(key: string, expected: string | null, next: string): Promise<boolean> {
-    const [result] = await this.pipeline([["EVAL", CAS_SCRIPT, 1, key, expected === null ? "0" : "1", expected ?? "", next]]);
+  async cas(key: string, expected: string | null, next: string | null): Promise<boolean> {
+    const [result] = await this.pipeline([["EVAL", CAS_SCRIPT, 1, key, expected === null ? "0" : "1", expected ?? "", next ?? "", next === null ? "1" : "0"]]);
     return Number(result) === 1;
   }
 

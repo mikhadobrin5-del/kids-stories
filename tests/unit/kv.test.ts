@@ -18,6 +18,28 @@ describe("MemoryKv", () => {
   });
 });
 
+describe("compare-and-set", () => {
+  it("writes or deletes only when the value is the expected one", async () => {
+    const kv = new MemoryKv();
+    expect(await kv.cas("k", null, "a")).toBe(true);
+    expect(await kv.cas("k", "x", null)).toBe(false);
+    expect(await kv.get("k")).toBe("a");
+    expect(await kv.cas("k", "a", null)).toBe(true);
+    expect(await kv.get("k")).toBeNull();
+  });
+  it("RestKv flags a delete to the script", async () => {
+    const fetcher = vi.fn(async () => Response.json([{ result: 1 }]));
+    const kv = new RestKv("https://kv.test", "tok", fetcher as unknown as typeof fetch);
+    await kv.cas("k", "a", null);
+    await kv.cas("k", null, "b");
+    const args = fetcher.mock.calls.map((c) => (JSON.parse(String((c as unknown as [string, RequestInit])[1].body)) as string[][])[0].slice(2));
+    expect(args).toEqual([
+      ["1", "k", "1", "a", "", "1"],
+      ["1", "k", "0", "", "b", "0"],
+    ]);
+  });
+});
+
 describe("apply (atomic counted-once steps)", () => {
   const steps = [
     { once: { key: "counted:x", value: "1", ttlSeconds: 60 }, incr: [{ key: "c:a", by: 5, ttlSeconds: 600 }, { key: "c:n", by: 1, ttlSeconds: 600 }] },

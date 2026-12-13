@@ -23,12 +23,9 @@ async function edit(email: string, change: (ids: string[]) => string[] | null): 
     const raw = await kv().get(key);
     const next = change(raw ? (JSON.parse(raw) as string[]) : []);
     if (!next) return;
-    if (!next.length) {
-      // Emptied: nothing about this address stays behind. A list a concurrent writer just changed is left for it.
-      if ((await kv().get(key)) === raw) await kv().del(key);
-      return;
-    }
-    if (await kv().cas(key, raw, JSON.stringify(next))) return;
+    // Emptied: nothing about this address stays behind. Deleted only if nobody changed the list meanwhile (a payment
+    // adding another order of the same address), else read again (Codex review, task 09).
+    if (await kv().cas(key, raw, next.length ? JSON.stringify(next) : null)) return;
   }
   throw new Error("order email index: too many concurrent updates");
 }

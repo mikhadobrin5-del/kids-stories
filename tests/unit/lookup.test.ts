@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { lookupEmail } from "@/lib/fulfil";
-import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
+import { type Kv, MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { LOOKUPS_PER_DAY, indexOrderEmail, requestOrderLinks, unindexOrderEmail } from "@/lib/lookup";
 import { type OrderContent, getOrder, orderForDraft, orderNumber, transition, updateOrder } from "@/lib/orders";
 
@@ -62,6 +62,40 @@ describe("Find my order (task 09)", () => {
     const keys = [...(kv() as unknown as { data: Map<string, unknown> }).data.keys()];
     expect(keys.some((k) => k.startsWith("orders:email:"))).toBe(false);
     await unindexOrderEmail(id, content.email); // nothing to remove: fine
+  });
+
+  it("an erase emptying the list doesn't drop an order that a payment adds at the same moment (Codex review, task 09)", async () => {
+    await paid();
+    const other = (await orderForDraft("fedcba9876543210fedc", content, "v1")).id;
+    await transition(other, ["checkout"], "paid", "test");
+    // The payment of the other order lands right before the erase writes the emptied list.
+    const store = kv() as MemoryKv;
+    let raced = false;
+    const race = async (k: string) => {
+      if (raced || !k.startsWith("orders:email:")) return;
+      raced = true;
+      const raw = await store.get(k);
+      await store.cas(k, raw, JSON.stringify([other, ...(raw ? (JSON.parse(raw) as string[]) : [])]));
+    };
+    const wrapped: Kv = {
+      shared: true,
+      get: (k) => store.get(k),
+      set: (k, v, o) => store.set(k, v, o),
+      incrBy: (k, by, t) => store.incrBy(k, by, t),
+      apply: (st) => store.apply(st),
+      del: async (k) => {
+        await race(k);
+        return store.del(k);
+      },
+      cas: async (k, e, n) => {
+        if (n === null) await race(k);
+        return store.cas(k, e, n);
+      },
+    };
+    setKvForTests(wrapped);
+    await unindexOrderEmail(id, content.email);
+    expect(raced).toBe(true);
+    expect(await requestOrderLinks(content.email)).toEqual([other]);
   });
 
   it("the email goes to the order's own address, names no child in the subject, and links the movie only once delivered", async () => {
