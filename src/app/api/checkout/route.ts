@@ -60,30 +60,39 @@ function sessionParams(order: Order, base: string): SessionParams {
 
 type Reply = { orderId: string; status: string; url: string };
 const statusPage = (o: Order, status: string = o.status): Reply => ({ orderId: o.id, status, url: `/success?order=${o.id}` });
+const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const statusCode = (e: unknown) => (e as { statusCode?: number }).statusCode ?? 0;
+
+/** Closes a session at Stripe so it can never take money. Returns its final status ("complete" if it was paid first). */
+async function closeSession(id: string): Promise<Stripe.Checkout.Session.Status | null> {
+  const s = await stripe()
+    .checkout.sessions.expire(id)
+    .catch(async () => stripe().checkout.sessions.retrieve(id));
+  return s.status;
+}
 
 /**
  * The open Checkout Session for an unpaid order: the stored one while Stripe still accepts it, otherwise a new one.
  * - An old session is expired at Stripe before a replacement exists, so two sessions can never both take money.
  *   If Stripe says the old one completed, the payment is on its way: we show the status page instead.
+ *   A session whose bank payment already failed is finished: a new one is opened so the family can pay again.
  * - The next attempt's number and parameters are stored first; every request for that attempt (a retry after a lost
  *   response, a second tab) sends the same idempotency key with the same parameters, so Stripe returns one session.
  */
 async function openSession(order: Order, base: string): Promise<Reply> {
-  for (let round = 0; round < 3; round++) {
+  for (let round = 0; round < 4; round++) {
     const now = Date.now();
     const cur = (await getOrder(order.id)) ?? order;
     if (PAID.has(cur.status) || cur.status === "payment_pending") return statusPage(cur);
-    if (cur.stripe.sessionUrl && cur.stripe.expiresAt * 1000 > now) return { orderId: cur.id, status: cur.status, url: cur.stripe.sessionUrl };
+    const failed = (id: string) => cur.stripe.failedSessions.includes(id);
+    if (cur.stripe.sessionUrl && cur.stripe.expiresAt * 1000 > now && !failed(cur.stripe.sessionId)) {
+      return { orderId: cur.id, status: cur.status, url: cur.stripe.sessionUrl };
+    }
 
     if (cur.stripe.sessionId) {
       const old = await stripe().checkout.sessions.retrieve(cur.stripe.sessionId);
-      if (old.status === "complete") return statusPage(cur, "confirming");
-      if (old.status === "open") {
-        const closed = await stripe()
-          .checkout.sessions.expire(old.id)
-          .catch(async () => stripe().checkout.sessions.retrieve(old.id));
-        if (closed.status === "complete") return statusPage(cur, "confirming");
-      }
+      const final = old.status === "open" ? await closeSession(old.id) : old.status;
+      if (final === "complete" && !failed(old.id)) return statusPage(cur, "confirming");
       await updateOrder(cur.id, (o) => (o.stripe.sessionId === old.id ? { ...o, stripe: { ...o.stripe, sessionId: "", sessionUrl: "", expiresAt: 0 } } : null));
     }
 
@@ -102,9 +111,15 @@ async function openSession(order: Order, base: string): Promise<Reply> {
         idempotencyKey: `checkout:${cur.id}:${pending.attempt}`,
       });
     } catch (e) {
-      // Stripe remembers a 4xx answer for this key, so repeating it can't help: retire the attempt.
+      const code = statusCode(e);
+      // 409: Stripe is still running another request with this key (a second tab); 429: too many requests.
+      // Stripe asks for a retry with the same key, so the attempt stays and we try again shortly.
+      if (code === 409 || code === 429) {
+        await wait(400 * (round + 1));
+        continue;
+      }
+      // Any other 4xx is Stripe's final answer for this key, so repeating it can't help: retire the attempt.
       // (Network errors and 5xx keep the attempt, so the retry repeats it and can't create a second session.)
-      const code = (e as { statusCode?: number }).statusCode ?? 0;
       if (code >= 400 && code < 500) {
         await updateOrder(cur.id, (o) =>
           o.stripe.pending?.attempt === pending.attempt ? { ...o, stripe: { ...o.stripe, attempt: pending.attempt, pending: null } } : null,
@@ -126,9 +141,15 @@ async function openSession(order: Order, base: string): Promise<Reply> {
             },
           },
     );
-    if (usable) return { orderId: cur.id, status: saved?.order.status ?? cur.status, url: session.url ?? "" };
-    if (session.status === "complete") return statusPage(cur, "confirming");
-    // The key belonged to a session that has since expired (a very late retry): the next round makes a new attempt.
+    if (usable) {
+      // Recorded by us, or by a parallel request that got the same session from Stripe: hand it out.
+      if (saved?.changed || saved?.order.stripe.sessionId === session.id) return { orderId: cur.id, status: saved?.order.status ?? cur.status, url: session.url ?? "" };
+      // Otherwise the order moved on without it: never hand out a session the order doesn't know about.
+      if ((await closeSession(session.id)) === "complete") return statusPage(cur, "confirming");
+      continue;
+    }
+    if (session.status === "complete" && !failed(session.id)) return statusPage(cur, "confirming");
+    // The key belonged to a session that has since expired or failed (a very late retry): the next round makes a new attempt.
   }
   throw new Error(`order ${order.id}: could not open a checkout session`);
 }

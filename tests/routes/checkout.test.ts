@@ -9,12 +9,16 @@ type FakeSession = { id: string; url: string | null; status: "open" | "complete"
 const fake = vi.hoisted(() => ({
   sessions: new Map<string, FakeSession>(),
   byKey: new Map<string, { params: string; id: string }>(),
-  next: null as null | "lost" | "invalid", // what the next create does: lose its response, or be refused
+  next: null as null | "lost" | "invalid" | "busy", // the next create: loses its response, is refused, or meets a parallel request
   expireRace: false, // the old session completes just as we try to expire it
 }));
 const create = vi.fn(async (params: Record<string, unknown>, opts: { idempotencyKey: string }) => {
   const seen = fake.byKey.get(opts.idempotencyKey);
   if (seen && seen.params !== JSON.stringify(params)) throw Object.assign(new Error("idempotency_error"), { statusCode: 400 });
+  if (fake.next === "busy") {
+    fake.next = null;
+    throw Object.assign(new Error("idempotency_key_in_use"), { statusCode: 409 });
+  }
   if (!seen && fake.next === "invalid") {
     fake.next = null;
     throw Object.assign(new Error("invalid_request"), { statusCode: 400 });
@@ -221,6 +225,28 @@ describe("checkout when open (tasks 03, 04)", () => {
     const keys = (create.mock.calls as unknown as CreateArgs[]).map(([, o]) => o.idempotencyKey);
     expect(keys).toEqual([`checkout:${b.orderId}:1`, `checkout:${b.orderId}:2`]);
     expect(b.url).toMatch(/^https:\/\/checkout\.stripe\.test\//);
+  });
+
+  it("a 409 (another request still running with this key) keeps the attempt and retries it (Codex review, stage 2 round 2)", async () => {
+    const { POST } = await route(OPEN);
+    fake.next = "busy";
+    const r = await POST(post(order));
+    expect(r.status).toBe(200);
+    const b = await r.json();
+    const keys = (create.mock.calls as unknown as CreateArgs[]).map(([, o]) => o.idempotencyKey);
+    expect(keys).toEqual([`checkout:${b.orderId}:1`, `checkout:${b.orderId}:1`]);
+    expect(fake.sessions.size).toBe(1);
+  });
+
+  it("after a failed bank payment the family can pay again with a fresh session (Codex review, stage 2 round 2)", async () => {
+    const { POST, orders } = await route(OPEN);
+    const a = await (await POST(post(order))).json();
+    fake.sessions.get("cs_test_1")!.status = "complete";
+    // As if async_payment_failed arrived but the session were still stored (older order data).
+    await orders.updateOrder(a.orderId, (o) => ({ ...o, status: "payment_failed", stripe: { ...o.stripe, failedSessions: ["cs_test_1"] } }));
+    const b = await (await POST(post(order))).json();
+    expect(b.url).toBe("https://checkout.stripe.test/cs_test_2");
+    expect((create.mock.calls[1] as unknown as CreateArgs)[1].idempotencyKey).toBe(`checkout:${a.orderId}:2`);
   });
 
   it("keeps a waiting bank payment on its status page", async () => {

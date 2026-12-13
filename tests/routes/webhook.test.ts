@@ -1,7 +1,7 @@
 import Stripe from "stripe";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { type Kv, MemoryKv, setKvForTests } from "@/lib/kv";
-import { type OrderContent, getOrder, orderForDraft } from "@/lib/orders";
+import { type OrderContent, getOrder, orderForDraft, updateOrder } from "@/lib/orders";
 
 const { flushOutbox } = vi.hoisted(() => ({ flushOutbox: vi.fn(async () => 0) }));
 vi.mock("@/lib/fulfil", () => ({ flushOutbox }));
@@ -124,6 +124,13 @@ describe("Stripe webhook (task 04, Q05)", () => {
     expect(await owed()).toEqual([]);
   });
 
+  it("a failed session is forgotten, so the next checkout opens a fresh one (Codex review, stage 2 round 2)", async () => {
+    await updateOrder(orderId, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_test_1", sessionUrl: "https://x", expiresAt: 9e9 } }));
+    await send(event("checkout.session.async_payment_failed", session({ payment_status: "unpaid" })));
+    const o = await getOrder(orderId);
+    expect(o?.stripe).toMatchObject({ sessionId: "", sessionUrl: "", failedSessions: ["cs_test_1"] });
+  });
+
   it("failure first, then the older 'completed, unpaid' event: stays failed so the family can pay again (Codex review, stage 2)", async () => {
     await send(event("checkout.session.async_payment_failed", session({ payment_status: "unpaid" })));
     await send(event("checkout.session.completed", session({ payment_status: "unpaid" })));
@@ -170,7 +177,6 @@ describe("Stripe webhook (task 04, Q05)", () => {
   });
 
   it("an expired session is forgotten so a new one can be opened", async () => {
-    const { updateOrder } = await import("@/lib/orders");
     await updateOrder(orderId, (o) => ({ ...o, stripe: { ...o.stripe, sessionId: "cs_test_1", sessionUrl: "https://x", expiresAt: 9 } }));
     await send(event("checkout.session.expired", session({ payment_status: "unpaid" })));
     const o = await getOrder(orderId);

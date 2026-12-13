@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { MemoryKv, setKvForTests } from "@/lib/kv";
+import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
 import { type OrderContent, getOrder, orderForDraft, orderNumber, transition } from "@/lib/orders";
 
 const content: OrderContent = {
@@ -27,6 +27,12 @@ describe("orders (task 04)", () => {
     expect(o.id).toMatch(/^ord_[0-9a-f]{20}$/);
     expect(o).toMatchObject({ status: "checkout", amountCents: 3900, currency: "usd", consent: { version: "v1" } });
     expect(orderNumber(o.id)).toMatch(/^TM-[0-9A-F]{4}-[0-9A-F]{4}$/);
+  });
+  it("heals a draft link whose order was never written (Codex review, stage 2 round 2)", async () => {
+    await kv().set(`draft-order:${draft}:single`, "ord_0123456789abcdef0123", {});
+    const o = await orderForDraft(draft, content, "v1");
+    expect(o.id).toBe("ord_0123456789abcdef0123");
+    expect((await getOrder(o.id))?.status).toBe("checkout");
   });
   it("takes the latest content while unpaid, and never changes a paid order", async () => {
     const o = await orderForDraft(draft, content, "v1");

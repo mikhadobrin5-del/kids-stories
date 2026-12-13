@@ -100,7 +100,12 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
       const known = o.stripe.failedSessions.includes(s.id);
       const move = o.status === "checkout" || o.status === "payment_pending";
       if (known && !move) return null;
-      const stripeState = { ...stripeInfo(o).stripe, failedSessions: known ? o.stripe.failedSessions : [...o.stripe.failedSessions, s.id] };
+      const stripeState = {
+        ...stripeInfo(o).stripe,
+        failedSessions: known ? o.stripe.failedSessions : [...o.stripe.failedSessions, s.id],
+        // A failed session can't be paid again: forget it, so the next checkout opens a fresh one.
+        ...(o.stripe.sessionId === s.id ? { sessionId: "", sessionUrl: "", expiresAt: 0 } : {}),
+      };
       return move
         ? { ...o, stripe: stripeState, status: "payment_failed", history: note(o, "payment_failed", `payment failed (${s.id})`) }
         : { ...o, stripe: stripeState };

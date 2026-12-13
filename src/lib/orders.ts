@@ -136,50 +136,49 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
   const claimed = await kv().set(link, candidate, { onlyIfAbsent: true, ttlSeconds: 90 * 24 * 3600 });
   const id = claimed ? candidate : ((await kv().get(link)) ?? candidate);
   const at = now.toISOString();
+  const fresh: Order = {
+    v: 1,
+    id,
+    draftId,
+    status: "checkout",
+    ...content,
+    amountCents: OFFERS[content.offer].priceCents,
+    currency: "usd",
+    consent: { version: consentVersion, at },
+    createdAt: at,
+    updatedAt: at,
+    paidAt: null,
+    dueAt: null,
+    stripe: {
+      sessionId: "",
+      sessionUrl: "",
+      expiresAt: 0,
+      attempt: 0,
+      pending: null,
+      paymentIntent: "",
+      livemode: null,
+      paidSession: "",
+      duplicates: [],
+      failedSessions: [],
+    },
+    outbox: [],
+    history: [{ at, status: "checkout", note: claimed ? "order created" : "order created for an existing draft link" }],
+  };
 
-  if (claimed) {
-    const order: Order = {
-      v: 1,
-      id,
-      draftId,
-      status: "checkout",
-      ...content,
-      amountCents: OFFERS[content.offer].priceCents,
-      currency: "usd",
-      consent: { version: consentVersion, at },
-      createdAt: at,
-      updatedAt: at,
-      paidAt: null,
-      dueAt: null,
-      stripe: {
-        sessionId: "",
-        sessionUrl: "",
-        expiresAt: 0,
-        attempt: 0,
-        pending: null,
-        paymentIntent: "",
-        livemode: null,
-        paidSession: "",
-        duplicates: [],
-        failedSessions: [],
-      },
-      outbox: [],
-      history: [{ at, status: "checkout", note: "order created" }],
-    };
-    if (await kv().cas(ORDER(id), null, JSON.stringify(order))) return order;
-  }
-
-  // Someone else created it (a second click), or it exists from an earlier visit.
   for (let i = 0; i < 20; i++) {
+    // Create the order if it doesn't exist yet. This also heals a link whose first order write never happened
+    // (a crash or a store error between the two writes): any later click creates the order for that link.
+    if (await kv().cas(ORDER(id), null, JSON.stringify(fresh))) return fresh;
+    // It exists (a second click, or an earlier visit): an unpaid order takes the latest content.
     const r = await updateOrder(id, (o) =>
       o.status === "checkout" || o.status === "payment_failed"
         ? { ...o, ...content, amountCents: OFFERS[content.offer].priceCents, consent: { version: consentVersion, at } }
         : null,
     );
     if (r) return r.order;
-    await new Promise((res) => setTimeout(res, 100)); // the first request is still writing it
+    await new Promise((res) => setTimeout(res, 50)); // deleted between the two calls: try again
   }
-  throw new Error(`order ${id} for draft ${draftId} is missing`);
+  throw new Error(`order ${id} for draft ${draftId} could not be created`);
 }
 
 /** Moves an order to `status` with a history note, only from one of `from`. Returns whether it moved. */

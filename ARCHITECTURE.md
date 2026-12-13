@@ -145,7 +145,9 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
     status page ("confirming") instead of a second payment;
   - the next attempt number and the exact session parameters are stored on the order (`stripe.pending`) before Stripe
     is called, with idempotency key `checkout:<order id>:<attempt>`. A retry after a lost response or a second tab
-    sends the same key and the same parameters, so Stripe returns the same session. A 4xx retires the attempt.
+    sends the same key and the same parameters, so Stripe returns the same session. A 409/429 is retried with the
+    same key; any other 4xx retires the attempt. A session the order did not record is expired, never handed out.
+  - a session whose bank payment failed (`failedSessions`) is never reused: the family gets a fresh one.
   - Promotion codes are off (amounts must match exactly).
 - **Stripe sees no child data**: metadata is `order_id`, `offer`, `brand`; the product name is the story title.
   The child's name, photos and scenes stay in our store. The parent's email goes to Stripe for the receipt.
