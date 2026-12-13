@@ -245,6 +245,8 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
 - **Stripe is the truth**: `refund.created/updated/failed` and `charge.dispute.created/updated/closed` webhooks record
   refunds and disputes on the order, idempotently by id and status. A refund's status only moves forward
   (`requires_action` → `pending` → `succeeded` → `failed`/`canceled`): a late event that would move it back is ignored.
+  A success that later fails is taken out of the refunded total (and the day's analytics); if the order was
+  `refunded` and is now owed money again, it goes back to `paid` so the desk can refund it again.
   Our refunds carry the order id; refunds made in the Stripe dashboard are found through `payment-order:<payment_intent>`,
   written by the paid webhook, or else the order id on the PaymentIntent. A refund or dispute whose payment's
   checkout event hasn't been handled yet answers 500, so Stripe sends it again after the payment. A succeeded refund

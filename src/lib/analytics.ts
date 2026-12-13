@@ -98,6 +98,18 @@ export async function trackRefund(r: { id: string; amountCents: number; currency
   ]);
 }
 
+/**
+ * A refund that failed after it had succeeded (and was counted): taken back out of its day's totals, once, as
+ * Stripe no longer reports it as refunded. Throws like trackPayment.
+ */
+export async function trackRefundFailed(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode }): Promise<void> {
+  if (!(await kv().get(`counted:refund:${r.id}`))) return; // never counted as refunded: nothing to take back
+  const day = dayOf(r.at);
+  await kv().apply([
+    { once: { key: `counted:refund-failed:${r.id}`, value: "1", ttlSeconds: TTL }, incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, -r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, -1)] },
+  ]);
+}
+
 export type DayReport = {
   day: string;
   mode: Mode;

@@ -1,5 +1,5 @@
 import "server-only";
-import { trackRefund } from "@/lib/analytics";
+import { trackRefund, trackRefundFailed } from "@/lib/analytics";
 import { usd } from "@/lib/offers";
 import { PAID, type Order, updateOrder, withEmail } from "@/lib/orders";
 import { revokeDeliveryLink } from "@/lib/privacy";
@@ -121,19 +121,34 @@ export async function recordRefund(orderId: string, r: RefundView): Promise<Orde
       };
     }
     if ((status === "failed" || status === "canceled") && prev?.status !== status) {
+      // A refund that had succeeded can still fail later (Stripe does this rarely). If it was part of a full refund,
+      // the family is owed money again: the order goes back to "paid" so the desk can refund it again, and a desk
+      // request that Stripe had accepted no longer blocks a new attempt (Codex review, stage 4).
+      const back = refunds.filter((x) => x.status === "succeeded" && !x.duplicate).reduce((sum, x) => sum + x.amountCents, 0);
+      const owedAgain = o.status === "refunded" && back < o.amountCents;
+      const retire = o.refundRequest && (o.refundRequest.refundId === r.id || (owedAgain && o.refundRequest.status === "sent"));
+      const nextStatus = owedAgain ? "paid" : o.status;
       next = {
         ...next,
+        status: nextStatus,
         outbox: withEmail(next, "studio-refund-failed", `studio-refund-failed:${r.id}`),
-        refundRequest: o.refundRequest?.refundId === r.id ? { ...o.refundRequest, status: "failed", error: `refund ${status}` } : o.refundRequest,
-        history: [...o.history, { at, status: o.status, note: `REFUND ${status.toUpperCase()}: ${r.id}` }],
+        refundRequest: retire && o.refundRequest ? { ...o.refundRequest, status: "failed", error: `refund ${r.id} ${status}` } : o.refundRequest,
+        history: [
+          ...o.history,
+          { at, status: nextStatus, note: `REFUND ${status.toUpperCase()}: ${r.id}${owedAgain ? `; the family is owed ${usd(o.amountCents - back)} again: refund it again` : ""}` },
+        ],
       };
     }
     return next;
   });
   // movieForToken already refuses a refunded order; this also retires the link itself.
   if (res?.changed && res.order.status === "refunded") await revokeDeliveryLink(orderId).catch((e) => console.error(`order ${orderId}: revoke`, e));
+  const recorded = res?.order.refunds?.find((x) => x.id === r.id)?.status;
+  const analytics = res ? { id: r.id, amountCents: r.amount, currency: r.currency, at: (r.created ?? Date.now() / 1000) * 1000, mode: ((r.livemode ?? res.order.stripe.livemode ?? liveMode()) ? "live" : "test") as "live" | "test" } : null;
+  // A success that later failed leaves the day's totals, as it leaves Stripe's (counted once, like the success).
+  if (analytics && (recorded === "failed" || recorded === "canceled")) await trackRefundFailed(analytics);
   // Counted once by its own marker, so a retried event (after a store failure here) still gets counted.
-  if (res && res.order.refunds?.find((x) => x.id === r.id)?.status === "succeeded") {
+  if (res && recorded === "succeeded") {
     await trackRefund({
       id: r.id,
       amountCents: r.amount,

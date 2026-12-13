@@ -33,6 +33,7 @@ import { flushOutbox } from "@/lib/fulfil";
 import { movieForToken } from "@/lib/privacy";
 import { approve, redo, startProduction } from "@/lib/production";
 import { refundOrder } from "@/lib/refunds";
+import { dayReport } from "@/lib/analytics";
 import { getStory } from "@/lib/stories";
 
 const SECRET = "whsec_test_secret";
@@ -283,6 +284,24 @@ describe("refunds (task 07, Q07)", () => {
     const o = (await getOrder(late))!;
     expect(o.status).toBe("refunded"); // not "paid" with a refunded payment
     expect(o.disputes).toEqual([expect.objectContaining({ id: "dp_early" })]);
+  });
+
+  it("a refund that fails after a full refund succeeded makes the order refundable again (Codex review, stage 4)", async () => {
+    const a = { object: "refund", id: "re_a", amount: 1000, currency: "usd", status: "succeeded", payment_intent: "pi_1", metadata: {} };
+    await signed("refund.created", a);
+    await signed("refund.created", { ...a, id: "re_b", amount: 2900 });
+    expect((await getOrder(id))!.status).toBe("refunded");
+    const today = new Date().toISOString().slice(0, 10);
+    expect((await dayReport(today, "test")).money.usd).toMatchObject({ refundedCents: 3900, refunds: 2 });
+    await signed("refund.failed", { ...a, status: "failed" }); // $10 didn't reach the family after all
+    await signed("refund.failed", { ...a, status: "failed" }); // and Stripe tells us twice
+    const o = (await getOrder(id))!;
+    expect(o.status).toBe("paid"); // owed $10 again: the desk can refund it
+    expect(o.history.at(-1)?.note).toContain("owed US$10 again");
+    expect((await dayReport(today, "test")).money.usd).toMatchObject({ refundedCents: 2900, refunds: 1 }); // as Stripe sees it
+    expect(await refundOrder(id)).toMatchObject({ ok: true });
+    expect(refunds.create).toHaveBeenCalledTimes(1);
+    expect((await getOrder(id))!.status).toBe("refunded");
   });
 
   it("ignores refunds of payments that aren't ours", async () => {
