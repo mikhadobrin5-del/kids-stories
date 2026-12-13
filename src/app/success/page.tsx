@@ -3,6 +3,7 @@ import Link from "next/link";
 import { after } from "next/server";
 import { Suspense } from "react";
 import ClearDrafts from "@/components/ClearDrafts";
+import ResendLink from "@/components/ResendLink";
 import SupportEmail from "@/components/SupportEmail";
 import { getStory } from "@/lib/stories";
 import { flushOutbox } from "@/lib/fulfil";
@@ -23,7 +24,7 @@ const STATUS: Record<OrderStatus, string> = {
   review: "In final review.",
   ready: "Ready! Check your email for the viewing link.",
   delivered: "Delivered. Check your email for the viewing link.",
-  refunded: "Refunded.",
+  refunded: "Refunded in full.",
   cancelled: "Cancelled.",
 };
 
@@ -49,6 +50,7 @@ async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_
     after(() => secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e)));
   }
   const story = getStory(order.story);
+  const refunded = (order.refunds ?? []).filter((r) => r.status === "succeeded").reduce((sum, r) => sum + r.amountCents, 0);
   return (
     <div className="mt-6 rounded-2xl bg-orange-50 p-4 text-left">
       {/* The preview draft is kept until the payment is confirmed, so a failed payment can be retried. */}
@@ -60,8 +62,12 @@ async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_
         Order {orderNumber(order.id)} · {usd(order.amountCents)} · Updates go to {order.email}
       </p>
       <p className="mt-2 text-sm font-bold">{STATUS[order.status]}</p>
-      {order.dueAt && PAID.has(order.status) && order.status !== "delivered" && (
-        <p className="mt-1 text-sm text-muted">Due by {dueText(order.dueAt)}.</p>
+      {order.dueAt && PAID.has(order.status) && !order.deliveredAt && <p className="mt-1 text-sm text-muted">Due by {dueText(order.dueAt)}.</p>}
+      {order.status === "delivered" && !order.erasedAt && <ResendLink order={order.id} />}
+      {refunded > 0 && (
+        <p className="mt-1 text-sm text-muted">
+          {usd(refunded)} refunded to your original payment method (banks usually show it within 5–10 business days).
+        </p>
       )}
     </div>
   );

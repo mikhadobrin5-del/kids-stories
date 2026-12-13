@@ -1,7 +1,7 @@
 import "server-only";
 import { Resend } from "resend";
 import { BRAND, MOVIE, OFFERS, SUPPORT_EMAIL, usd } from "@/lib/offers";
-import { type Order, type OutboxItem, type OutboxKind, getOrder, orderNumber, updateOrder } from "@/lib/orders";
+import { type Order, type OutboxItem, getOrder, itemKey, orderNumber, updateOrder } from "@/lib/orders";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -75,10 +75,108 @@ function duplicateEmail(order: Order): Mail {
   };
 }
 
-async function compose(order: Order, kind: OutboxKind): Promise<Mail> {
-  if (kind === "customer-paid") return paidEmail(order, process.env.NEXT_PUBLIC_SITE_URL || "");
-  if (kind === "studio-duplicate-payment") return duplicateEmail(order);
-  return studioEmail(order);
+const site = () => process.env.NEXT_PUBLIC_SITE_URL || "";
+const signoff = () => `\n\nQuestions? Reply to this email${SUPPORT_EMAIL ? ` or write to ${SUPPORT_EMAIL}` : ""}.\n\n— ${BRAND}`;
+
+/** The movie is ready (or fixed), or the family asked for its link again. Null when there is no live link. */
+export function movieEmail(order: Order, item: OutboxItem, s = site()): Mail | null {
+  const token = order.delivery && !order.delivery.revokedAt ? order.delivery.token : "";
+  if (!token || !order.email || order.erasedAt) return null;
+  const num = orderNumber(order.id);
+  const title = getStory(order.story)?.title ?? "your movie";
+  const again = item.kind === "customer-link";
+  // A "ready" email for a later version than one already delivered means the team fixed the movie.
+  const version = (x: OutboxItem) => Number(itemKey(x).split(":v")[1]) || 0;
+  const fixed = !again && order.outbox.some((x) => x.kind === "customer-delivered" && version(x) < version(item));
+  const subject = again ? `Your movie link · ${num}` : fixed ? `Your updated movie is ready · ${num}` : `Your movie is ready · ${num}`;
+  const lead = again
+    ? `Here's the private link to ${order.childName}'s movie again.`
+    : fixed
+      ? `We've fixed ${order.childName}'s movie. The updated version is ready.`
+      : `${order.childName}'s movie "${title}" is ready!`;
+  return {
+    to: order.email,
+    subject,
+    text:
+      `${lead}\n\nWatch and download it here: ${s}/watch?t=${token}\n` +
+      `The link is private: share it only with people you trust. If it gets out, reply and we'll replace it.\n\n` +
+      `Not quite right? Reply within ${MOVIE.refundDays} days of delivery with your order number (${num}), ` +
+      `and we'll fix it or refund you in full, whichever you prefer.` +
+      signoff(),
+  };
+}
+
+/** The promised deadline passed before delivery. */
+export function delayEmail(order: Order): Mail | null {
+  if (!order.email || order.erasedAt) return null;
+  const num = orderNumber(order.id);
+  return {
+    to: order.email,
+    subject: `A short delay with your movie · ${num}`,
+    text:
+      `We're sorry: ${order.childName}'s movie is taking longer than the ${MOVIE.deliveryHours} hours we promised. ` +
+      `We're working on it and will email you the link as soon as it's ready.\n\n` +
+      `If you'd rather not wait, reply to this email and we'll refund you in full (${usd(order.amountCents)}) right away.\n` +
+      `Order: ${num}` +
+      signoff(),
+  };
+}
+
+/** A refund reached Stripe's "succeeded". */
+export function refundEmail(order: Order, item: OutboxItem): Mail | null {
+  const refundId = itemKey(item).split(":")[1] ?? "";
+  const refund = order.refunds?.find((r) => r.id === refundId);
+  if (!refund || !order.email || order.erasedAt) return null;
+  const num = orderNumber(order.id);
+  const full = order.status === "refunded";
+  return {
+    to: order.email,
+    subject: `Refund issued · ${num}`,
+    text:
+      `We've refunded ${usd(refund.amountCents)} (${refund.currency.toUpperCase()}) for order ${num} to your original payment method. ` +
+      `Banks usually show it within 5–10 business days.` +
+      (full ? `\n\nThe movie's private link has been turned off.` : "") +
+      signoff(),
+  };
+}
+
+function studioNote(order: Order, item: OutboxItem): Mail {
+  const num = orderNumber(order.id);
+  const to = process.env.ORDERS_EMAIL ?? "";
+  const ref = itemKey(item).split(":")[1] ?? "";
+  if (item.kind === "studio-late")
+    return { to, subject: `LATE: ${num} is past its deadline`, text: `Order ${num} (${order.id}) was due ${dueText(order.dueAt)} and is "${order.status}". Deliver it now or refund it.` };
+  if (item.kind === "studio-refund-failed") {
+    const r = order.refunds?.find((x) => x.id === ref);
+    return { to, subject: `ACTION: refund failed on ${num}`, text: `Refund ${ref} for order ${num} (${order.id}) is "${r?.status ?? "failed"}". Check it in Stripe and refund again from the desk.` };
+  }
+  const d = order.disputes?.find((x) => x.id === ref);
+  return {
+    to,
+    subject: `ACTION: dispute on ${num}`,
+    text: `The family's bank opened dispute ${ref} on order ${num} (${order.id}): ${usd(d?.amountCents ?? order.amountCents)}, reason "${d?.reason ?? "?"}". Respond in Stripe before its deadline.`,
+  };
+}
+
+/** The message for an outbox item, or null when it no longer applies (link revoked, data erased). */
+async function compose(order: Order, item: OutboxItem): Promise<Mail | null> {
+  switch (item.kind) {
+    case "customer-paid":
+      return order.email ? paidEmail(order, site()) : null;
+    case "studio-duplicate-payment":
+      return duplicateEmail(order);
+    case "studio-new-order":
+      return studioEmail(order);
+    case "customer-delivered":
+    case "customer-link":
+      return movieEmail(order, item);
+    case "customer-delay":
+      return delayEmail(order);
+    case "customer-refunded":
+      return refundEmail(order, item);
+    default:
+      return studioNote(order, item);
+  }
 }
 
 const due = (item: OutboxItem, now: number) => item.status === "pending" || (item.status === "sending" && item.leaseUntil < now);
@@ -90,39 +188,50 @@ export async function flushOutbox(orderId: string): Promise<number> {
   if (!order) return 0;
   let sent = 0;
   for (const snapshot of order.outbox) {
-    const { kind } = snapshot;
+    const key = itemKey(snapshot);
+    const find = (o: Order) => o.outbox.find((x) => itemKey(x) === key);
     const now = Date.now();
     if (!due(snapshot, now)) continue;
     // Compose once; the lease below stores it, and a message already stored by an earlier attempt always wins.
-    const composed = snapshot.mail ?? (await compose(order, kind));
+    const composed = snapshot.mail ?? (await compose(order, snapshot));
+    if (!composed) {
+      // Nothing to send any more (e.g. the link was revoked or the data erased before it went out).
+      await updateOrder(orderId, (o) => {
+        const item = find(o);
+        if (!item || !due(item, now)) return null;
+        Object.assign(item, { status: "failed", leaseUntil: 0, lastError: "no longer applies" });
+        return o;
+      });
+      continue;
+    }
     // Lease the item: only one flush sends it.
     const leased = await updateOrder(orderId, (o) => {
-      const item = o.outbox.find((x) => x.kind === kind);
+      const item = find(o);
       if (!item || !due(item, now)) return null;
       Object.assign(item, { status: "sending", leaseUntil: now + LEASE_MS, attempts: item.attempts + 1, mail: item.mail ?? composed });
       return o;
     });
     if (!leased?.changed) continue;
-    const mail = leased.order.outbox.find((x) => x.kind === kind)?.mail ?? composed;
+    const mail = find(leased.order)?.mail ?? composed;
     let error = "";
     if (!mail.to) error = "no recipient configured";
     else {
       const r = await new Resend(process.env.RESEND_API_KEY)
         .emails.send(
           { from: process.env.EMAIL_FROM, to: mail.to, subject: mail.subject, text: mail.text, ...(SUPPORT_EMAIL ? { replyTo: SUPPORT_EMAIL } : {}) },
-          { idempotencyKey: `${orderId}:${kind}` },
+          { idempotencyKey: `${orderId}:${key}` },
         )
         .catch((e: unknown) => ({ data: null, error: { message: e instanceof Error ? e.message : String(e) } }));
       if (r.error) error = r.error.message || "send failed";
     }
     await updateOrder(orderId, (o) => {
-      const item = o.outbox.find((x) => x.kind === kind);
+      const item = find(o);
       if (!item || item.status !== "sending") return null;
       if (error) Object.assign(item, { status: item.attempts >= MAX_ATTEMPTS ? "failed" : "pending", leaseUntil: 0, lastError: error });
       else Object.assign(item, { status: "sent", leaseUntil: 0, lastError: "", sentAt: new Date().toISOString(), mail: null });
       return o;
     });
-    if (error) console.error(`order ${orderId}: email ${kind} failed (attempt ${leased.order.outbox.find((x) => x.kind === kind)?.attempts})`, error);
+    if (error) console.error(`order ${orderId}: email ${key} failed (attempt ${find(leased.order)?.attempts})`, error);
     else sent++;
   }
   return sent;

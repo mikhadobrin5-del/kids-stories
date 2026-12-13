@@ -42,11 +42,29 @@ export type OrderContent = {
   sceneRefs: string[];
 };
 
-export type OutboxKind = "studio-new-order" | "customer-paid" | "studio-duplicate-payment";
+export type OutboxKind =
+  | "studio-new-order"
+  | "customer-paid"
+  | "studio-duplicate-payment"
+  // Task 07: the family's emails after payment, and what the team must act on.
+  | "customer-delivered"
+  | "customer-link"
+  | "customer-delay"
+  | "customer-refunded"
+  | "studio-late"
+  | "studio-refund-failed"
+  | "studio-dispute";
 
 /** Emails owed for this order. Written in the same atomic update as the event that causes them, so none is lost. */
 export type OutboxItem = {
   kind: OutboxKind;
+  /**
+   * What makes this email unique within the order (e.g. "customer-delivered:v2", "customer-refunded:re_…"); also
+   * Resend's idempotency key. Items written before keys existed use their kind.
+   */
+  key?: string;
+  /** When the email became due. */
+  queuedAt?: string;
   status: "pending" | "sending" | "sent" | "failed";
   attempts: number;
   /** While "sending": until when this attempt owns the item (a crashed attempt is retried after it). */
@@ -110,10 +128,34 @@ export type Order = OrderContent & {
   delivery?: { token: string; createdAt: string; revokedAt: string | null } | null;
   /** Set when the child's data was erased (task 06): names, emails, photos and files are gone, the record stays. */
   erasedAt?: string | null;
+  /** First delivery of the movie to the family (task 07): the fix-or-refund window counts from here. */
+  deliveredAt?: string | null;
+  /** The team's refund click (task 07): one Stripe refund per attempt, whatever the number of clicks. */
+  refundRequest?: { attempt: number; status: "requested" | "sent" | "failed"; at: string; error: string; reason: string; refundId: string } | null;
+  /** Refunds as Stripe reports them (ours and any made in the Stripe dashboard). */
+  refunds?: { id: string; amountCents: number; currency: string; status: string; at: string }[];
+  /** Card disputes (chargebacks) as Stripe reports them. */
+  disputes?: { id: string; amountCents: number; status: string; reason: string; at: string }[];
   history: { at: string; status: OrderStatus; note: string }[];
 };
 
-export const outboxItem = (kind: OutboxKind): OutboxItem => ({ kind, status: "pending", attempts: 0, leaseUntil: 0, lastError: "", sentAt: "", mail: null });
+export const outboxItem = (kind: OutboxKind, key: string = kind): OutboxItem => ({
+  kind,
+  key,
+  queuedAt: new Date().toISOString(),
+  status: "pending",
+  attempts: 0,
+  leaseUntil: 0,
+  lastError: "",
+  sentAt: "",
+  mail: null,
+});
+
+export const itemKey = (item: OutboxItem) => item.key ?? item.kind;
+
+/** The outbox with this email added, unless the order already owes or sent it. */
+export const withEmail = (o: Order, kind: OutboxKind, key: string = kind): OutboxItem[] =>
+  o.outbox.some((x) => itemKey(x) === key) ? o.outbox : [...o.outbox, outboxItem(kind, key)];
 
 const ORDER = (id: string) => `order:${id}`;
 // Two lists of order ids, newest first. "all" (every checkout, capped) feeds the desk's full view. "paid" (every
@@ -241,6 +283,18 @@ export async function transition(
 
 /** Deadline for an order paid at `paidAt`. */
 export const dueFrom = (paidAt: Date) => new Date(paidAt.getTime() + MOVIE.deliveryHours * 3600_000).toISOString();
+
+// Stripe's refunds and disputes name the payment, not our order: the webhook records which order a payment paid.
+const PAYMENT = (pi: string) => `payment-order:${pi}`;
+
+/** Remembers which order a payment paid. Throws on failure (the webhook then fails and Stripe retries). */
+export async function indexPayment(paymentIntent: string, orderId: string): Promise<void> {
+  if (paymentIntent) await kv().set(PAYMENT(paymentIntent), orderId);
+}
+
+export async function orderIdForPayment(paymentIntent: string): Promise<string> {
+  return paymentIntent ? ((await kv().get(PAYMENT(paymentIntent))) ?? "") : "";
+}
 
 /** Adds an order to a list (idempotent). Throws if the store keeps refusing, so callers can retry. */
 async function addToIndex(view: OrderView, id: string): Promise<void> {

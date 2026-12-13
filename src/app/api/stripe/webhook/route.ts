@@ -1,9 +1,10 @@
-import { after } from "next/server";
 import type Stripe from "stripe";
+import { runAfterResponse } from "@/lib/background";
 import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
-import { type Order, PAID, dueFrom, getOrder, indexPaidOrder, outboxItem, transition, updateOrder } from "@/lib/orders";
+import { type Order, PAID, dueFrom, getOrder, indexPaidOrder, indexPayment, orderIdForPayment, outboxItem, transition, updateOrder } from "@/lib/orders";
 import { secureOrderFiles } from "@/lib/privacy";
+import { recordDispute, recordRefund } from "@/lib/refunds";
 import { liveMode } from "@/lib/sales";
 import { stripe } from "@/lib/stripe";
 
@@ -13,6 +14,7 @@ import { stripe } from "@/lib/stripe";
 // - "completed" with payment_status "paid" pays the order; "unpaid" waits for async_payment_succeeded/failed.
 // - Every step is an atomic status change, so a repeated or out-of-order event can never pay twice or
 //   send the paid emails twice. We answer 2xx only after the change is stored; heavy work runs after the response.
+// - Refunds and disputes (task 07) are recorded on the order, idempotently by their Stripe id and status.
 
 const SEEN = (id: string) => `stripe-event:${id}`;
 
@@ -55,9 +57,42 @@ async function handle(event: Stripe.Event): Promise<Outcome> {
     case "checkout.session.async_payment_failed":
     case "checkout.session.expired":
       return session(event.type, event.data.object as Stripe.Checkout.Session);
+    case "refund.created":
+    case "refund.updated":
+    case "refund.failed":
+      return refund(event.data.object as Stripe.Refund);
+    case "charge.dispute.created":
+    case "charge.dispute.updated":
+    case "charge.dispute.closed":
+      return dispute(event.data.object as Stripe.Dispute);
     default:
       return ok({ ignored: event.type });
   }
+}
+
+const idOf = (x: string | { id: string } | null | undefined) => (typeof x === "string" ? x : (x?.id ?? ""));
+
+/** Our refunds carry the order id; one made in the Stripe dashboard is found through its payment. */
+async function orderFor(metadata: Stripe.Metadata | null | undefined, paymentIntent: string): Promise<string> {
+  return metadata?.order_id || (await orderIdForPayment(paymentIntent));
+}
+
+async function refund(r: Stripe.Refund): Promise<Outcome> {
+  const id = await orderFor(r.metadata, idOf(r.payment_intent));
+  const order = id ? await getOrder(id) : null;
+  if (!order) return ok({ ignored: "refund of an unknown payment" });
+  await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status });
+  runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
+  return ok({ order: order.id, refund: r.status });
+}
+
+async function dispute(d: Stripe.Dispute): Promise<Outcome> {
+  const id = await orderFor(d.metadata, idOf(d.payment_intent));
+  const order = id ? await getOrder(id) : null;
+  if (!order) return ok({ ignored: "dispute on an unknown payment" });
+  await recordDispute(order.id, { id: d.id, amount: d.amount, status: d.status, reason: d.reason });
+  runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
+  return ok({ order: order.id, dispute: d.status });
 }
 
 /** Does this session really pay for this order? */
@@ -150,6 +185,8 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
   // The worker and the desk find paid orders through this list. If it can't be written, the event fails (500) and
   // Stripe retries it; the retry finds the order already paid and writes the list again.
   await indexPaidOrder(order.id);
+  // Refunds and disputes name the payment: remember which order it paid (Stripe retries if this fails).
+  if (pi) await indexPayment(pi, order.id);
   if (r.moved && r.order?.erasedAt) {
     // The family's data was erased while a checkout page was still open (erasing closes it, so this is a race).
     console.error(`order ${order.id}: paid after its data was erased`);
@@ -163,14 +200,4 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session): 
     await flushOutbox(order.id);
   });
   return ok({ order: order.id, paid: r.moved });
-}
-
-/** Next's after() outside a request (tests) throws; then just run it in the background. */
-function runAfterResponse(task: () => Promise<void>) {
-  const safe = () => task().catch((e) => console.error("after-payment task failed", e));
-  try {
-    after(safe);
-  } catch {
-    void safe();
-  }
 }

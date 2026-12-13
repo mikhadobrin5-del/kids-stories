@@ -20,6 +20,11 @@ type Detail = Summary & {
   amountCents: number;
   erasedAt: string | null;
   erasePending: boolean;
+  deliveredAt: string | null;
+  late: boolean;
+  refundRequest: { status: string; at: string; error: string; attempt: number } | null;
+  refunds: { id: string; amountCents: number; currency: string; status: string; at: string }[];
+  disputes: { id: string; amountCents: number; status: string; reason: string; at: string }[];
   delivery: { url: string; createdAt: string; revokedAt: string | null } | null;
   history: { at: string; status: string; note: string }[];
   duplicates: string[];
@@ -220,6 +225,12 @@ function One({ id }: { id: string }) {
         </p>
       )}
       {o.duplicates.length > 0 && <p className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">Paid twice: refund session(s) {o.duplicates.join(", ")} in Stripe.</p>}
+      {o.late && <p className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">Past the promised deadline. The family was offered a full refund: deliver now or refund.</p>}
+      {o.disputes.map((d) => (
+        <p key={d.id} className="rounded-2xl bg-red-50 p-3 font-bold text-red-800">
+          Dispute {d.id}: {d.status} · {usd(d.amountCents)} · {d.reason}. Respond in Stripe.
+        </p>
+      ))}
 
       <div className="card space-y-3 p-4">
         <p className="text-sm text-muted">
@@ -317,6 +328,21 @@ function One({ id }: { id: string }) {
                 )}
               </div>
             )}
+            {o.status === "ready" && !o.erasedAt && (
+              <button
+                className="btn btn-primary"
+                disabled={busy}
+                onClick={() =>
+                  run(
+                    { action: "deliver" },
+                    o.deliveredAt ? `Send the family the fixed movie (v${p.approvedVersion})?` : `Email ${o.email} the private link to the movie?`,
+                  )
+                }
+              >
+                {o.deliveredAt ? "Deliver the fixed movie" : "Deliver to the family"}
+              </button>
+            )}
+            {o.deliveredAt && <p className="text-sm text-muted">First delivered {when(o.deliveredAt)} (the fix-or-refund window counts from here).</p>}
           </div>
           <details>
             <summary className="cursor-pointer text-sm font-bold">Runs ({p.runs.length})</summary>
@@ -328,6 +354,32 @@ function One({ id }: { id: string }) {
               ))}
             </ul>
           </details>
+        </div>
+      )}
+
+      {(o.paidAt || o.refunds.length > 0) && (
+        <div className="card space-y-2 p-4 text-sm">
+          <p className="font-bold">Refunds</p>
+          {o.refunds.map((r) => (
+            <p key={r.id}>
+              {r.id} · {usd(r.amountCents)} {r.currency.toUpperCase()} <Badge s={r.status} /> · {when(r.at)}
+            </p>
+          ))}
+          {o.refundRequest && (
+            <p className="text-muted">
+              Last request: attempt {o.refundRequest.attempt}, {o.refundRequest.status} {when(o.refundRequest.at)}
+              {o.refundRequest.error && <span className="text-red-700"> · {o.refundRequest.error}</span>}
+            </p>
+          )}
+          {o.status !== "refunded" && o.paidAt && (
+            <button
+              className="text-sm font-bold text-red-700 underline"
+              disabled={busy}
+              onClick={() => run({ action: "refund", note: "requested by the family" }, `Refund ${usd(o.amountCents)} to the family in full? Their movie link stops working.`)}
+            >
+              Refund in full
+            </button>
+          )}
         </div>
       )}
 

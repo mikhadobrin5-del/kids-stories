@@ -1,5 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { falProvider } from "@/lib/fal-provider";
+import { flagIfLate } from "@/lib/delivery";
 import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
 import { PAID, getOrder, listOrderIds } from "@/lib/orders";
@@ -50,7 +51,9 @@ export async function GET(request: Request) {
           await advance(id, falProvider(id));
           advanced++;
         }
-        if (o.outbox.some((x) => x.status === "pending" || x.status === "sending")) emails += await flushOutbox(id);
+        // Past the promised deadline: one apology with a refund offer to the family, one alert to the team.
+        const late = await flagIfLate(id);
+        if (late || o.outbox.some((x) => x.status === "pending" || x.status === "sending")) emails += await flushOutbox(id);
       } catch (e) {
         console.error("cron: order", id, e);
       }

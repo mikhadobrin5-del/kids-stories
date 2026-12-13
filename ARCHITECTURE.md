@@ -51,10 +51,11 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
 | `/api/checkout` | Creates or resumes the order for this draft and its Checkout Session, only while sales are open (else 503) | — | checkout 30 |
 | `/api/stripe/webhook` | Verifies, de-duplicates and applies Checkout events to the order (see "Orders and payments") | — | — |
-| `/api/studio/orders` | `GET` paid orders (`?view=all` every checkout, `?offset=` pages of 100) / `?id=` one order with signed file links; `POST` start, tick, redo, resume, approve, link, revoke, erase (studio key required) | production cap | api 300 |
+| `/api/studio/orders` | `GET` paid orders (`?view=all` every checkout, `?offset=` pages of 100) / `?id=` one order with signed file links; `POST` start, tick, redo, resume, approve, link, deliver, revoke, refund, erase (studio key required) | production cap | api 300 |
 | `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | worker 600 |
 | `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): walks every paid order, advances production, retries owed emails | — | worker 600 |
 | `/api/watch` (GET) | `?t=<token>`: 302 to a 10-minute signed address of the approved movie (`&download=1` as a file); 404 once revoked or erased | — | — |
+| `/api/orders/link` | "Email me the link again" on the status page: queues the delivery link to the order's own email (3 a day) | — | api 300 |
 | `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files), fences its jobs | — | api 300 |
 
 ### Spend control (task 01)
@@ -217,6 +218,33 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   the production queue that moves them is task 05.
 - **Consent**: the photo-permission wording has a version (`src/lib/consent.ts`); checkout requires the current one
   and stores it with the time on the order.
+
+## After payment: delivery, delays, refunds and disputes (task 07)
+
+- **Outbox items have a key** (`kind` plus what makes them unique: `customer-delivered:v2`, `customer-link:3`,
+  `customer-refunded:re_…`); the key is also Resend's idempotency key `<order>:<key>`. An email that no longer
+  applies when it is composed (link revoked, data erased) is marked `failed: no longer applies`, not sent.
+- **Delivery** (`src/lib/delivery.ts`, desk "Deliver to the family"): only from `ready` (an approved master). Creates
+  or keeps the private link, sets `delivered` and `deliveredAt` (first delivery: the 14-day fix-or-refund window counts
+  from here), queues `customer-delivered:v<approved version>`. A fix after delivery: redo is allowed on `delivered`
+  orders, the family keeps seeing the approved version, and delivering the new approved version sends
+  "Your updated movie is ready". Delivering the same version twice sends nothing.
+- **Link again**: the status page (`/success?order=…`) shows "Email me the link again" for delivered orders; the link
+  only goes to the order's email, at most 3 times in 24 h.
+- **Late orders**: `flagIfLate` (daily cron and the production hook) queues one apology to the family with a full
+  refund offer and one `studio-late` alert once a paid, undelivered order passes `dueAt`. Fixes after delivery are
+  never "late".
+- **Refunds** (`src/lib/refunds.ts`, desk "Refund in full"): the click claims a numbered attempt on the order
+  (compare-and-set) and calls Stripe with idempotency key `refund:<order>:<attempt>` and `metadata.order_id`. A second
+  click while one is in flight does nothing; a click whose answer from Stripe was lost is retried after a minute with
+  the same key (same refund); only a refusal (4xx other than 409/429) or a `failed` refund lets a new attempt start.
+- **Stripe is the truth**: `refund.created/updated/failed` and `charge.dispute.created/updated/closed` webhooks record
+  refunds and disputes on the order, idempotently by id and status. Our refunds carry the order id; refunds made in the
+  Stripe dashboard are found through `payment-order:<payment_intent>`, written by the paid webhook. A succeeded refund
+  emails the family; when the whole amount is back the order is `refunded`, production stops and the movie link
+  dies (`movieForToken` refuses refunded orders, the token is revoked). A failed refund and a new dispute alert the
+  team (`studio-refund-failed`, `studio-dispute`). Amounts and Stripe ids stay after an erase (accounting).
+- The Stripe webhook endpoint must subscribe to these events too (Sandbox setup).
 
 ## Production of paid orders (task 05)
 

@@ -1,9 +1,12 @@
 import { after } from "next/server";
+import { deliverMovie, isLate } from "@/lib/delivery";
 import { falProvider } from "@/lib/fal-provider";
+import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
-import { type Order, ORDER_ID, type OrderView, getOrder, listOrderIds, orderNumber } from "@/lib/orders";
+import { type Order, ORDER_ID, type OrderView, getOrder, itemKey, listOrderIds, orderNumber } from "@/lib/orders";
 import { deliveryLink, eraseOrder, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
 import { advance, approve, capCents, redo, resume, startProduction } from "@/lib/production";
+import { refundOrder } from "@/lib/refunds";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { isStudioAdmin } from "@/lib/studio";
@@ -46,11 +49,16 @@ async function detail(o: Order) {
     consent: o.consent,
     amountCents: o.amountCents,
     erasedAt: o.erasedAt ?? null,
+    deliveredAt: o.deliveredAt ?? null,
+    late: isLate(o),
+    refundRequest: o.refundRequest ? { status: o.refundRequest.status, at: o.refundRequest.at, error: o.refundRequest.error, attempt: o.refundRequest.attempt } : null,
+    refunds: o.refunds ?? [],
+    disputes: o.disputes ?? [],
     erasePending: !!o.erasedAt && !o.erasedFilesAt,
     delivery: o.delivery ? { url: o.delivery.revokedAt ? "" : `/watch?t=${o.delivery.token}`, createdAt: o.delivery.createdAt, revokedAt: o.delivery.revokedAt } : null,
     history: o.history,
     duplicates: o.stripe.duplicates,
-    outbox: o.outbox.map(({ kind, status, attempts, lastError, sentAt }) => ({ kind, status, attempts, lastError, sentAt })),
+    outbox: o.outbox.map((m) => ({ kind: itemKey(m), status: m.status, attempts: m.attempts, lastError: m.lastError, sentAt: m.sentAt })),
     photos: await Promise.all(o.photoRefs.map(signed)),
     portrait: await signed(o.avatarRef),
     scenes: await Promise.all(o.sceneRefs.map(signed)),
@@ -137,6 +145,18 @@ export async function POST(request: Request) {
     case "link": {
       const token = await deliveryLink(id);
       return token ? Response.json({ ok: true, url: `/watch?t=${token}` }) : Response.json({ error: "The movie isn't approved yet." }, { status: 409 });
+    }
+    case "deliver": {
+      // The approved movie goes to the family: link + "your movie is ready" (or "updated") email.
+      const r = await deliverMovie(id);
+      if (!r.ok) return Response.json({ error: r.error }, { status: 409 });
+      after(() => flushOutbox(id).then(() => undefined));
+      return Response.json({ ok: true, url: `/watch?t=${r.token}` });
+    }
+    case "refund": {
+      const r = await refundOrder(id, typeof b.note === "string" ? b.note.slice(0, 200) : "");
+      after(() => flushOutbox(id).then(() => undefined));
+      return r.ok ? Response.json(r) : Response.json({ error: r.error }, { status: 409 });
     }
     case "revoke": {
       const ok = await revokeDeliveryLink(id);

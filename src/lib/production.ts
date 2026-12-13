@@ -160,7 +160,8 @@ export async function redo(orderId: string, shotKey: string, what: "clip" | "lin
   const r = await updateOrder(orderId, (o) => {
     const p = o.production;
     const shot = p?.shots.find((s) => s.key === shotKey);
-    if (!p || !shot || !["queued", "rendering", "review", "ready"].includes(o.status)) return null;
+    // "delivered" too: a fix after delivery (task 07). The family keeps seeing the approved version meanwhile.
+    if (!p || !shot || o.erasedAt || !["queued", "rendering", "review", "ready", "delivered"].includes(o.status)) return null;
     shot[what] = step(shot[what].version + 1);
     p.master = step(p.master.version + 1);
     p.qc = null;

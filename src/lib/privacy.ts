@@ -345,6 +345,7 @@ export async function movieForToken(token: string): Promise<{ order: Order; ref:
   const id = await kv().get(TOKEN(token));
   const o = id ? await getOrder(id) : null;
   if (!o || o.erasedAt || !o.delivery || o.delivery.token !== token || o.delivery.revokedAt) return null;
+  if (o.status === "refunded" || o.status === "cancelled") return null; // a refunded order's link is dead too
   // Only the master the team approved: a redo's new master stays private until it is approved in its turn.
   const ref = o.production?.approved?.ref ?? "";
   return ref ? { order: o, ref } : null;

@@ -1,0 +1,119 @@
+import "server-only";
+import { usd } from "@/lib/offers";
+import { PAID, type Order, updateOrder, withEmail } from "@/lib/orders";
+import { revokeDeliveryLink } from "@/lib/privacy";
+import { stripe } from "@/lib/stripe";
+
+// Task 07: refunds. The team clicks "Refund" on the desk; Stripe does the refund; its webhook events
+// (refund.created / updated / failed) are the truth we record. Rules:
+// - two clicks, or a click and a retry, make one refund: the click claims a numbered attempt in the order
+//   (compare-and-set), and Stripe gets that attempt's idempotency key;
+// - a click whose answer from Stripe was lost is retried with the same key after a minute (Stripe returns the
+//   same refund); only an attempt Stripe refused for good (failed) lets the next click make a new one;
+// - refunds made in the Stripe dashboard are recorded too (the payment → order index);
+// - once the whole amount is refunded the order is "refunded", production stops and the family's link dies.
+
+const STALE_MS = 60_000;
+const stripeCode = (e: unknown) => (e as { statusCode?: number }).statusCode ?? 0;
+
+export type RefundView = { id: string; amount: number; currency: string; status: string | null };
+
+export type RefundResult = { ok: true; status: string; already?: boolean } | { ok: false; error: string };
+
+export async function refundOrder(orderId: string, reason = "", now = Date.now()): Promise<RefundResult> {
+  if (!process.env.STRIPE_SECRET_KEY) return { ok: false, error: "Stripe is not configured." };
+  let attempt = 0;
+  const claim = await updateOrder(orderId, (o) => {
+    const req = o.refundRequest;
+    if (!o.stripe.paymentIntent || !PAID.has(o.status)) return null;
+    if (req?.status === "sent") return null; // Stripe has this refund already
+    if (req?.status === "requested" && now - Date.parse(req.at) < STALE_MS) return null; // another click is on it
+    // A request whose answer was lost retries the same attempt (same key, same refund); a failed one starts anew.
+    attempt = req?.status === "requested" ? req.attempt : (req?.attempt ?? 0) + 1;
+    const at = new Date(now).toISOString();
+    return {
+      ...o,
+      refundRequest: { attempt, status: "requested", at, error: "", reason, refundId: "" },
+      history: [...o.history, { at, status: o.status, note: `refund requested (attempt ${attempt})${reason ? `: ${reason}` : ""}` }],
+    };
+  });
+  if (!claim) return { ok: false, error: "No such order." };
+  if (!claim.changed) {
+    const o = claim.order;
+    if (o.refundRequest) return { ok: true, status: o.refundRequest.status, already: true };
+    if (!o.stripe.paymentIntent) return { ok: false, error: "This order has no payment to refund." };
+    return { ok: false, error: `The order is "${o.status}": nothing to refund.` };
+  }
+  try {
+    const r = await stripe().refunds.create(
+      { payment_intent: claim.order.stripe.paymentIntent, reason: "requested_by_customer", metadata: { order_id: orderId } },
+      { idempotencyKey: `refund:${orderId}:${attempt}` },
+    );
+    await updateOrder(orderId, (o) =>
+      o.refundRequest?.attempt === attempt ? { ...o, refundRequest: { ...o.refundRequest, status: "sent", refundId: r.id, error: "" } } : null,
+    );
+    await recordRefund(orderId, { id: r.id, amount: r.amount, currency: r.currency, status: r.status });
+    return { ok: true, status: r.status ?? "pending" };
+  } catch (e) {
+    const code = stripeCode(e);
+    const final = code >= 400 && code < 500 && code !== 409 && code !== 429;
+    const error = e instanceof Error ? e.message : String(e);
+    await updateOrder(orderId, (o) =>
+      o.refundRequest?.attempt === attempt ? { ...o, refundRequest: { ...o.refundRequest, status: final ? "failed" : "requested", error } } : null,
+    );
+    return { ok: false, error: final ? `Stripe refused the refund: ${error}` : `Stripe didn't answer (${error}). Try again in a minute: it won't refund twice.` };
+  }
+}
+
+/**
+ * Records a refund as Stripe reports it (idempotent by refund id and status). A refund that succeeds emails the
+ * family; one that fails alerts the team; once the whole amount is back, the order is "refunded".
+ */
+export async function recordRefund(orderId: string, r: RefundView): Promise<Order | null> {
+  const at = new Date().toISOString();
+  const status = r.status ?? "pending";
+  const res = await updateOrder(orderId, (o) => {
+    const prev = o.refunds?.find((x) => x.id === r.id);
+    if (prev && prev.status === status && prev.amountCents === r.amount) return null;
+    const refunds = [...(o.refunds ?? []).filter((x) => x.id !== r.id), { id: r.id, amountCents: r.amount, currency: r.currency, status, at: prev?.at ?? at }];
+    let next: Order = { ...o, refunds };
+    if (status === "succeeded" && prev?.status !== "succeeded") {
+      const back = refunds.filter((x) => x.status === "succeeded").reduce((sum, x) => sum + x.amountCents, 0);
+      const full = back >= o.amountCents;
+      next = {
+        ...next,
+        status: full ? "refunded" : o.status,
+        outbox: withEmail(next, "customer-refunded", `customer-refunded:${r.id}`),
+        history: [...o.history, { at, status: full ? "refunded" : o.status, note: `refund ${r.id}: ${usd(r.amount)} back to the family${full ? " (in full)" : ""}` }],
+      };
+    }
+    if ((status === "failed" || status === "canceled") && prev?.status !== status) {
+      next = {
+        ...next,
+        outbox: withEmail(next, "studio-refund-failed", `studio-refund-failed:${r.id}`),
+        refundRequest: o.refundRequest?.refundId === r.id ? { ...o.refundRequest, status: "failed", error: `refund ${status}` } : o.refundRequest,
+        history: [...o.history, { at, status: o.status, note: `REFUND ${status.toUpperCase()}: ${r.id}` }],
+      };
+    }
+    return next;
+  });
+  // movieForToken already refuses a refunded order; this also retires the link itself.
+  if (res?.changed && res.order.status === "refunded") await revokeDeliveryLink(orderId).catch((e) => console.error(`order ${orderId}: revoke`, e));
+  return res?.order ?? null;
+}
+
+/** Records a card dispute (chargeback). A new one alerts the team. */
+export async function recordDispute(orderId: string, d: { id: string; amount: number; status: string; reason: string }): Promise<void> {
+  const at = new Date().toISOString();
+  await updateOrder(orderId, (o) => {
+    const prev = o.disputes?.find((x) => x.id === d.id);
+    if (prev && prev.status === d.status) return null;
+    const disputes = [...(o.disputes ?? []).filter((x) => x.id !== d.id), { id: d.id, amountCents: d.amount, status: d.status, reason: d.reason, at: prev?.at ?? at }];
+    return {
+      ...o,
+      disputes,
+      outbox: prev ? o.outbox : withEmail(o, "studio-dispute", `studio-dispute:${d.id}`),
+      history: [...o.history, { at, status: o.status, note: `dispute ${d.id}: ${d.status}${d.reason ? ` (${d.reason})` : ""}` }],
+    };
+  });
+}
