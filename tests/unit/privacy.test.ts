@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { B2_ENV, shared as bucket } from "../helpers/fake-b2";
 import { MemoryKv, kv, setKvForTests } from "@/lib/kv";
-import { DRAFT, type OrderContent, getOrder, listOrderIds, orderForDraft, transition, updateOrder } from "@/lib/orders";
+import { DRAFT, type OrderContent, getOrder, listOrderIds, markErasing, orderForDraft, requeueErase, transition, unmarkErasing, updateOrder } from "@/lib/orders";
 import { deliveryLink, eraseOrder, erasePreview, finishPendingErasures, movieForToken, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
 import { type MediaInfo, type Provider, SHOT_MS, advance, approve, redo, startProduction } from "@/lib/production";
 import { eraseStored } from "@/lib/storage";
@@ -49,6 +49,8 @@ beforeEach(async () => {
   for (const [k, v] of Object.entries(B2_ENV)) vi.stubEnv(k, v);
   setKvForTests(new MemoryKv());
   bucket.versions.length = 0;
+  bucket.hooks.copy = null;
+  bucket.hooks.beforeDelete = null;
   bucket.add(photo, 2); // re-uploaded once: two versions
   bucket.add(portrait);
   bucket.add(portrait, 1, true); // and a delete marker
@@ -105,6 +107,30 @@ describe("an order's own files (task 06)", () => {
     await secureOrderFiles(id);
     expect(bucket.keys()).toEqual([neighbour]);
     expect((await getOrder(id))!.photoRefs).toEqual([]);
+  });
+
+  it("a copy still in flight when another fails after an erase is cleaned up too (Codex review, stage 3 round 7)", async () => {
+    const second = `photos/${hex(3)}.jpg`;
+    bucket.add(second);
+    await updateOrder(id, (o) => ({ ...o, photoRefs: [...o.photoRefs, `b2:${second}`] }));
+    await transition(id, ["checkout"], "paid", "test");
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    let erased = () => {};
+    const afterErase = new Promise<void>((r) => (erased = r));
+    bucket.hooks.copy = async (key, stage) => {
+      if (key.endsWith("/photo-1.jpg") && stage === "write") await gate; // read its source, lands late
+      if (key.endsWith("/photo-2.jpg") && stage === "read") await afterErase; // its source is gone by then: fails
+    };
+    const securing = secureOrderFiles(id);
+    await new Promise((r) => setTimeout(r, 0));
+    await eraseOrder(id, "parent asked");
+    erased();
+    await new Promise((r) => setTimeout(r, 0)); // photo-2 has failed by now; photo-1 is still in flight
+    release();
+    await securing;
+    await new Promise((r) => setTimeout(r, 0));
+    expect(bucket.keys()).toEqual([neighbour]); // photo-1's late copy didn't outlive the erase
   });
 });
 
@@ -344,6 +370,36 @@ describe("erasing an order (task 06)", () => {
     expect((await listOrderIds("erasing")).ids).toEqual([id]);
     expect(await finishPendingErasures()).toBe(1); // the daily cron
     expect(bucket.keys()).toEqual([neighbour]);
+  });
+
+  it("erase work handed over while a pass is deleting keeps the erase pending (Codex review, stage 3 round 7)", async () => {
+    await readyOrder();
+    bucket.hooks.beforeDelete = async () => {
+      // The pass has its list; a late file lands and its clean-up hands the whole folder over (no single ref).
+      bucket.add(`orders/${id}/late-copy.jpg`);
+      await requeueErase(id, []);
+    };
+    await eraseOrder(id, "parent asked");
+    let o = (await getOrder(id))!;
+    expect(o.erasedFilesAt).toBeNull(); // not reported finished: this pass may have missed the late file
+    expect((await listOrderIds("erasing")).ids).toEqual([id]);
+    expect(o.history.at(-1)!.note).toContain("late files arrived meanwhile");
+    expect(await finishPendingErasures()).toBe(1); // the daily cron runs another pass
+    o = (await getOrder(id))!;
+    expect(o.erasedFilesAt).toBeTruthy();
+    expect(bucket.keys()).toEqual([neighbour]);
+    expect((await listOrderIds("erasing")).ids).toEqual([]);
+  });
+
+  it("a finished erase taken off the list is listed again if new erase work slipped in (Codex review, stage 3 round 7)", async () => {
+    await readyOrder();
+    await eraseOrder(id, "parent asked");
+    // A late requeue's order update lands, its markErasing finds the order still listed, then the finished
+    // pass removes it from the list: the re-check puts it back.
+    await markErasing(id);
+    await updateOrder(id, (o) => ({ ...o, erasedFilesAt: null, eraseRequests: (o.eraseRequests ?? 0) + 1 }));
+    await unmarkErasing(id);
+    expect((await listOrderIds("erasing")).ids).toEqual([id]);
   });
 
   it("counts provider copies it can't delete (they expire within 30 days)", async () => {

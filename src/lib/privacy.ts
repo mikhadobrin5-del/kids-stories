@@ -51,15 +51,22 @@ export async function secureOrderFiles(orderId: string): Promise<void> {
     }
     return true;
   };
-  let photos: string[], avatar: string, scenes: string[];
-  try {
-    photos = await Promise.all(o.photoRefs.map((r, i) => copyIntoOrder(o.id, `photo-${i + 1}`, r)));
-    avatar = o.avatarRef ? await copyIntoOrder(o.id, "portrait", o.avatarRef) : "";
-    scenes = await Promise.all(o.sceneRefs.map((r, i) => (r ? copyIntoOrder(o.id, `scene-${i + 1}`, r) : "")));
-  } catch (e) {
+  // Every copy settles before anything else happens: when one fails (say its source was erased under it), another
+  // may still be in flight, and a clean-up that ran before it lands would leave its file behind.
+  const settled = await Promise.allSettled([
+    ...o.photoRefs.map((r, i) => copyIntoOrder(o.id, `photo-${i + 1}`, r)),
+    o.avatarRef ? copyIntoOrder(o.id, "portrait", o.avatarRef) : "",
+    ...o.sceneRefs.map((r, i) => (r ? copyIntoOrder(o.id, `scene-${i + 1}`, r) : "")),
+  ]);
+  const failed = settled.find((x) => x.status === "rejected");
+  if (failed) {
     if (await cleanUpIfErased()) return;
-    throw e;
+    throw failed.reason;
   }
+  const copies = settled.map((x) => (x as PromiseFulfilledResult<string>).value);
+  const photos = copies.slice(0, o.photoRefs.length);
+  const avatar = copies[o.photoRefs.length];
+  const scenes = copies.slice(o.photoRefs.length + 1);
   const r = await updateOrder(orderId, (cur) =>
     // Only if nobody changed the files meanwhile (an unpaid order can still take new content), and never into an
     // order that was erased while we were copying.
@@ -134,9 +141,11 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
   await closeCheckout(o);
   const at = new Date().toISOString();
   let providerCopies = 0;
+  let round = 0;
   const fenced = await updateOrder(orderId, (cur) => {
     const refs = orderRefs(cur);
     providerCopies = refs.filter((r) => !r.startsWith("b2:")).length;
+    round = cur.eraseRequests ?? 0;
     return {
       ...cur,
       childName: "",
@@ -180,16 +189,26 @@ export async function eraseOrder(orderId: string, note: string): Promise<EraseRe
   const queue = fenced.order.eraseQueue ?? [];
   const removedVersions = await eraseStored(queue, `orders/${o.id}/`);
   const what = o.erasedAt ? "erase finished" : "data erased";
-  await updateOrder(orderId, (cur) => ({
-    ...cur,
-    eraseQueue: (cur.eraseQueue ?? []).filter((r) => !queue.includes(r)),
-    erasedFilesAt: new Date().toISOString(),
-    history: [
-      ...cur.history,
-      { at, status: cur.status, note: `${what}${note ? `: ${note}` : ""} (${removedVersions} stored versions removed, ${providerCopies} provider copies expire within 30 days)` },
-    ],
-  }));
-  await unmarkErasing(orderId).catch((e) => console.error(`order ${orderId}: erasing list`, e)); // the cron skips finished ones
+  const done = await updateOrder(orderId, (cur) => {
+    // A late file handed over while we were deleting (requeueErase: a file, or the whole folder again) may not be
+    // covered by this pass: then the erase stays pending for the desk's "Finish erasing" and the daily cron.
+    const complete = (cur.eraseRequests ?? 0) === round;
+    return {
+      ...cur,
+      eraseQueue: (cur.eraseQueue ?? []).filter((r) => !queue.includes(r)),
+      erasedFilesAt: complete ? new Date().toISOString() : null,
+      history: [
+        ...cur.history,
+        {
+          at,
+          status: cur.status,
+          note: `${what}${note ? `: ${note}` : ""} (${removedVersions} stored versions removed, ${providerCopies} provider copies expire within 30 days${complete ? "" : "; late files arrived meanwhile, to be erased in the next pass"})`,
+        },
+      ],
+    };
+  });
+  // Off the list only once finished (unmarkErasing re-lists an order that got new erase work meanwhile).
+  if (done?.order.erasedFilesAt) await unmarkErasing(orderId).catch((e) => console.error(`order ${orderId}: erasing list`, e));
   return { removedVersions, providerCopies, at };
 }
 

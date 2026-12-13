@@ -104,6 +104,8 @@ export type Order = OrderContent & {
   eraseQueue?: string[];
   /** When an erase finished deleting the stored files. `erasedAt` without it: the deletion still has to be finished. */
   erasedFilesAt?: string | null;
+  /** How many times late files were handed to the erase (requeueErase); an erase pass finishes only if unchanged. */
+  eraseRequests?: number;
   /** The family's private link to the finished movie (task 06): revocable, never the file's own address. */
   delivery?: { token: string; createdAt: string; revokedAt: string | null } | null;
   /** Set when the child's data was erased (task 06): names, emails, photos and files are gone, the record stays. */
@@ -263,18 +265,30 @@ export const markErasing = (id: string) => addToIndex("erasing", id);
  * the order listed again as erasing, so the desk's "Finish erasing" and the daily cron delete them.
  */
 export async function requeueErase(id: string, refs: string[]): Promise<void> {
-  await updateOrder(id, (o) => ({ ...o, eraseQueue: [...new Set([...(o.eraseQueue ?? []), ...refs])], erasedFilesAt: null }));
+  // Counted, so an erase pass that is running right now knows it didn't cover this (even a folder-only request).
+  await updateOrder(id, (o) => ({
+    ...o,
+    eraseQueue: [...new Set([...(o.eraseQueue ?? []), ...refs])],
+    eraseRequests: (o.eraseRequests ?? 0) + 1,
+    erasedFilesAt: null,
+  }));
   await markErasing(id);
 }
 
+/**
+ * Takes a finished erase off the list. Re-checks the order afterwards: a requeueErase that slipped in between
+ * (its order update before our removal, its markErasing before it too) would otherwise be dropped from the list.
+ */
 export async function unmarkErasing(id: string): Promise<void> {
   for (let i = 0; i < 8; i++) {
     const raw = await kv().get(INDEX.erasing);
     const ids = raw ? (JSON.parse(raw) as string[]) : [];
-    if (!ids.includes(id)) return;
-    if (await kv().cas(INDEX.erasing, raw, JSON.stringify(ids.filter((x) => x !== id)))) return;
+    if (!ids.includes(id)) break;
+    if (await kv().cas(INDEX.erasing, raw, JSON.stringify(ids.filter((x) => x !== id)))) break;
+    if (i === 7) throw new Error("order index erasing: too many concurrent updates");
   }
-  throw new Error("order index erasing: too many concurrent updates");
+  const o = await getOrder(id);
+  if (o?.erasedAt && !o.erasedFilesAt) await markErasing(id);
 }
 
 /** A page of one list, newest first, and the list's length. */

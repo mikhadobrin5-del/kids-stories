@@ -14,7 +14,14 @@ export function fakeBucket() {
   const keys = () => [...new Set(versions.map((v) => v.Key))].sort();
   const count = (prefix = "") => versions.filter((v) => v.Key.startsWith(prefix)).length;
   /** Runs once while the next copy is in flight (source read, copy not landed yet), to interleave other work. */
-  const hooks: { beforeCopy: (() => Promise<void>) | null; failDeletes: number } = { beforeCopy: null, failDeletes: 0 };
+  const hooks: {
+    beforeCopy: (() => Promise<void>) | null;
+    failDeletes: number;
+    /** Runs once, at the next delete (an erase pass is under way), to interleave other work. */
+    beforeDelete: (() => Promise<void>) | null;
+    /** Runs for every copy, before its source is read ("read") and before it lands ("write"); until cleared. */
+    copy: ((key: string, stage: "read" | "write") => Promise<void>) | null;
+  } = { beforeCopy: null, failDeletes: 0, beforeDelete: null, copy: null };
   return { versions, add, keys, count, hooks };
 }
 
@@ -36,13 +43,18 @@ export function fakeS3Module(b: FakeBucket, pageSize = 2) {
     if (c instanceof PutObjectCommand) b.add(i.Key!);
     else if (c instanceof CopyObjectCommand) {
       const src = i.CopySource!.slice(i.Bucket!.length + 1);
+      await b.hooks.copy?.(i.Key!, "read");
       if (!b.versions.some((v) => v.Key === src && !v.marker)) throw Object.assign(new Error("NoSuchKey"), { name: "NoSuchKey" });
       // The source was read; other work may run before the copy lands.
       const hook = b.hooks.beforeCopy;
       b.hooks.beforeCopy = null;
       if (hook) await hook();
+      await b.hooks.copy?.(i.Key!, "write");
       b.add(i.Key!);
     } else if (c instanceof DeleteObjectCommand) {
+      const hook = b.hooks.beforeDelete;
+      b.hooks.beforeDelete = null;
+      if (hook) await hook();
       if (b.hooks.failDeletes > 0) {
         b.hooks.failDeletes--;
         throw Object.assign(new Error("ServiceUnavailable"), { name: "ServiceUnavailable" });

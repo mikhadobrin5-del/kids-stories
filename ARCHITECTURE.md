@@ -147,7 +147,9 @@ browser) or a fal URL (`isRef` in `src/lib/storage.ts` accepts nothing else).
   `eraseQueue` until that works, so the erase can be re-run). A worker or a copy that lands after the fence sees
   `erasedAt` and deletes its own file. The movie link is revoked, the draft link deleted, production stopped.
   `erasedFilesAt` marks the end of the file deletion; until then the order sits in `orders:erasing`, the desk shows
-  "Finish erasing" and the daily cron finishes it (`finishPendingErasures`). Kept: id, amounts, Stripe ids, status
+  "Finish erasing" and the daily cron finishes it (`finishPendingErasures`). A late file whose own deletion fails
+  is handed back with `requeueErase` (counted in `eraseRequests`): a pass that saw the count change while it ran
+  leaves the erase pending for the next one. Kept: id, amounts, Stripe ids, status
   history (accounting). Copies at fal can't be deleted by us; they expire within 30 days (the erase reports how many).
 - **The movie** is reachable only through `/watch?t=<token>` (24 random bytes): each view gets a 10-minute signed
   address, so revoking the link (order desk) stops it at once. The file's own address is never handed out. The link
