@@ -62,21 +62,21 @@ export const STORIES: Story[] = [
       {
         key: "window",
         prompt:
-          "on Christmas Eve at night the child kneels on a cushioned window seat in a warm living room with a decorated Christmas tree, looking out at falling snow, a golden sparkle glowing in the dark sky",
+          "on Christmas Eve at night the child kneels on a cushioned window seat in a warm living room with a decorated Christmas tree and turns from the window to look toward the camera with quiet wonder; falling snow and a golden sparkle glow in the dark sky outside",
         caption: "On Christmas Eve, when the whole town was fast asleep, {name} saw a golden light sparkle in the snowy sky.",
         ru: "В канун Рождества, когда весь город уже спал, {name} увидел, как в снежном небе сверкнул золотой огонёк.",
       },
       {
         key: "sleigh",
         prompt:
-          "the child stands in a snowy front yard at night next to Santa Claus, a kind old man with a white beard in a red suit, beside a wooden sleigh with reindeer; Santa bends down, smiling, and offers the child his hand",
+          "medium shot in a snowy front yard at night: the child stands in the foreground facing the camera with a gentle smile, Santa Claus (a kind old man with a white beard in a red suit) kneels beside them and offers his hand, a wooden sleigh with reindeer behind them",
         caption: "It was Santa's sleigh! \"I need a brave helper tonight,\" Santa whispered. \"Will you come with me, {name}?\"",
         ru: "Это были сани Санты! «Мне нужен смелый помощник», — прошептал Санта. «Полетишь со мной, {name}?»",
       },
       {
         key: "flight",
         prompt:
-          "the child sits next to Santa Claus in a flying sleigh high above a snowy moonlit village, reindeer pulling the sleigh across a huge full moon, the child smiling happily with both arms up",
+          "the child sits next to Santa Claus in a flying sleigh high above a snowy moonlit village, holding the sleigh's edge and looking toward the camera with a calm, delighted smile, reindeer pulling the sleigh across a huge full moon",
         caption: "Up, up they flew, over sleeping rooftops and frosty pine trees, all the way to the North Pole.",
         ru: "Всё выше и выше летели они: над спящими крышами и заснеженными ёлками, до самого Северного полюса.",
       },
@@ -206,14 +206,14 @@ export const STORIES: Story[] = [
       {
         key: "shell",
         prompt:
-          "the child holds the glowing shell up high, waves of rainbow light spreading over the coral, fish cheering",
+          "the child holds the glowing shell in front of them with both hands and looks toward the camera with quiet wonder, waves of rainbow light spreading over the coral behind them while the child's face stays in soft natural light, fish cheering",
         caption: "{name} raises the shell, and colour rushes back into every corner of the reef.",
         ru: "{name} поднял ракушку высоко-высоко, и краски вернулись в каждый уголок рифа.",
       },
       {
         key: "party",
         prompt:
-          "the child smiles happily in the middle of a joyful underwater celebration with fish, an octopus and the sea turtle, bright colours",
+          "the child floats calmly in the middle of a joyful underwater celebration with fish, an octopus and the sea turtle, facing the camera with a gentle closed-mouth smile, bright colours",
         caption: "The whole ocean throws a party for its new hero, {name}.",
         ru: "Весь океан устроил большой праздник, и главным героем на нём был {name}!",
       },
