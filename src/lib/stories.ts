@@ -19,6 +19,8 @@ export type Story = {
   slug: string;
   title: string;
   tagline: string;
+  /** Where the child goes, for a story's own landing page: "Watch your child step into …". */
+  world: string;
   cover: string; // emoji, shown until the story has a poster image
   /** The story's poster: the hero in this world, framed vertically. Painted once from a reference child. */
   poster: string;
@@ -31,6 +33,11 @@ export type Story = {
   /** The hero's costume in every scene, so clothes from the photos never leak into the movie. */
   outfit: string;
   scenes: Scene[];
+  /**
+   * The cliffhanger a short preview stops on (the frames test, task 11): asked right after the story's first two
+   * scenes and answered only by the full movie. {name} is the child's name.
+   */
+  question: string;
   titleRu?: string;
   /** The story's soundtrack: composed once from `prompt`, then pinned as `url` and reused for every child. */
   music?: { prompt: string; url?: string };
@@ -42,6 +49,7 @@ export const STORIES: Story[] = [
     title: "Santa's Secret Helper",
     titleRu: "Секретный помощник Санты",
     tagline: "A sleigh ride, a broken toy machine, and the most magical Christmas Eve.",
+    world: "a magical Christmas Eve with Santa",
     cover: "🎅",
     image: "https://v3b.fal.media/files/b/0ab63ab1/31jVvUUf11uVppmZgxAqm_ZRB7RjpF.jpg",
     poster:
@@ -58,6 +66,7 @@ export const STORIES: Story[] = [
       // Composed 2026-12-10 (ElevenLabs Music v2.5, 90 s). Copy into our bucket once B2 is configured.
       url: "https://v3b.fal.media/files/b/0ab5d116/mhhKV9zCU2Cji0W0NQ_B2_music_generated.mp3",
     },
+    question: "Can {name} help Santa save Christmas?",
     scenes: [
       {
         key: "window",
@@ -108,6 +117,7 @@ export const STORIES: Story[] = [
     title: "The Space Explorer",
     titleRu: "Космический путешественник",
     tagline: "A rocket, a lost little star, and a trip across the galaxy.",
+    world: "a rocket trip across the galaxy",
     cover: "🚀",
     image: "https://v3b.fal.media/files/b/0ab63abb/c4GXfSQvqphAokHyVo6f1_mMHLoPAT.jpg",
     poster:
@@ -122,6 +132,7 @@ export const STORIES: Story[] = [
         "Starts with an excited, curious countdown feeling, soars for the rocket flight in the middle, becomes tender for a little lost star, and ends warm and hopeful. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
     },
+    question: "Can {name} find the little lost star?",
     scenes: [
       {
         key: "launch",
@@ -165,6 +176,7 @@ export const STORIES: Story[] = [
     title: "The Ocean Quest",
     titleRu: "Морское приключение",
     tagline: "A dive to the bottom of the sea to save a coral city.",
+    world: "a coral city under the sea",
     cover: "🐠",
     image: "https://v3b.fal.media/files/b/0ab63ab1/IEs_LaJrlPznjJA27k3CM_xo96OyKZ.jpg",
     poster:
@@ -181,6 +193,7 @@ export const STORIES: Story[] = [
       // Composed 2026-12-13 (ElevenLabs Music v2.5, 90 s).
       url: "https://v3b.fal.media/files/b/0ab63b0a/zxt57EpOzWVN6Tbv_UjtG_music_generated.mp3",
     },
+    question: "Can {name} save the coral city?",
     scenes: [
       {
         key: "beach",
@@ -224,6 +237,7 @@ export const STORIES: Story[] = [
     title: "The Dino Valley Picnic",
     titleRu: "Пикник в долине динозавров",
     tagline: "A magic map, a hidden valley, and a dinosaur who needs a friend.",
+    world: "Dino Valley",
     cover: "🦕",
     image: "https://v3b.fal.media/files/b/0ab63ab1/oMcNFk_C1huiCF5TXJSQH_T3QBEgqM.jpg",
     poster:
@@ -237,6 +251,7 @@ export const STORIES: Story[] = [
         "Curious at the start, big and wondrous when a hidden valley appears, cosy and gentle during a rain shower, warm and heartfelt for the goodbye. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
     },
+    question: "Who is waiting for {name} in the secret valley?",
     scenes: [
       {
         key: "map",

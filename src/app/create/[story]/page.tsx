@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import Wizard from "@/components/Wizard";
+import { sales } from "@/lib/sales";
 import { STORIES, getStory } from "@/lib/stories";
 
 export function generateStaticParams() {
@@ -17,6 +18,7 @@ export default async function CreatePage(props: PageProps<"/create/[story]">) {
   const { story: slug } = await props.params;
   const story = getStory(slug);
   if (!story) notFound();
+  const open = sales().open;
   return (
     <div className="mx-auto max-w-3xl px-4 pt-4 pb-10">
       <Link href="/#stories" className="inline-flex min-h-11 items-center text-sm font-bold text-muted hover:text-foreground">
@@ -45,13 +47,15 @@ export default async function CreatePage(props: PageProps<"/create/[story]">) {
             <span className="grid h-16 w-16 shrink-0 place-items-center rounded-2xl bg-white/20 text-4xl backdrop-blur">{story.cover}</span>
           )}
           <div>
-            <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">Free personalized preview</p>
+            <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">
+              Free personalized preview{open ? "" : " · ordering opens soon"}
+            </p>
             <h1 className="font-display text-2xl leading-tight font-bold sm:text-3xl">{story.title}</h1>
             <p className="text-sm text-white/85">{story.tagline}</p>
           </div>
         </div>
       </div>
-      <Wizard story={story} />
+      <Wizard story={story} salesOpen={open} />
     </div>
   );
 }

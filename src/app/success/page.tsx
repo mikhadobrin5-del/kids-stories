@@ -1,33 +1,73 @@
 import type { Metadata } from "next";
 import Link from "next/link";
+import { after } from "next/server";
 import { Suspense } from "react";
 import ClearDrafts from "@/components/ClearDrafts";
-import { SUPPORT_EMAIL } from "@/lib/offers";
+import ResendLink from "@/components/ResendLink";
+import SupportEmail from "@/components/SupportEmail";
 import { getStory } from "@/lib/stories";
+import { flushOutbox } from "@/lib/fulfil";
+import { secureOrderFiles } from "@/lib/privacy";
+import { usd } from "@/lib/offers";
+import { ORDER_ID, type OrderStatus, PAID, getOrder, orderNumber } from "@/lib/orders";
 import { stripe } from "@/lib/stripe";
 
 export const metadata: Metadata = { title: "Your movie is in production", robots: { index: false } };
 
-async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_id?: string }> }) {
-  const id = (await searchParams).session_id;
-  if (!id || !/^cs_[A-Za-z0-9_]+$/.test(id) || !process.env.STRIPE_SECRET_KEY) return null;
-  const s = await stripe()
-    .checkout.sessions.retrieve(id)
-    .catch(() => null);
-  if (!s || s.payment_status !== "paid") return null;
-  const m = s.metadata ?? {};
-  const story = getStory(m.story ?? "");
+const STATUS: Record<OrderStatus, string> = {
+  checkout: "Confirming your payment…",
+  payment_pending: "Waiting for your bank to confirm the payment. We'll email you as soon as it arrives.",
+  payment_failed: "The payment didn't go through, so nothing was charged. You can try again from your preview.",
+  paid: "Paid. Your movie is in the queue.",
+  queued: "Paid. Your movie is in the queue.",
+  rendering: "In production: we're animating your movie.",
+  review: "In final review.",
+  ready: "Ready! Check your email for the viewing link.",
+  delivered: "Delivered. Check your email for the viewing link.",
+  refunded: "Refunded in full.",
+  cancelled: "Cancelled.",
+};
+
+const dueText = (iso: string) =>
+  new Intl.DateTimeFormat("en-US", { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZone: "UTC", timeZoneName: "short" }).format(new Date(iso));
+
+// Only reads the order's status from our store; payment is confirmed by the Stripe webhook, never by this page.
+async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_id?: string; order?: string }> }) {
+  const { session_id: sessionId, order: orderParam } = await searchParams;
+  let id = orderParam && ORDER_ID.test(orderParam) ? orderParam : "";
+  if (!id && sessionId && /^cs_[A-Za-z0-9_]+$/.test(sessionId) && process.env.STRIPE_SECRET_KEY) {
+    const s = await stripe()
+      .checkout.sessions.retrieve(sessionId)
+      .catch(() => null);
+    id = s?.metadata?.order_id ?? "";
+  }
+  const order = id ? await getOrder(id).catch(() => null) : null;
+  if (!order) return null;
+  // Any order email still owed (e.g. the provider was down when the payment arrived) is retried after this page renders.
+  if (order.outbox.some((x) => x.status === "pending" || x.status === "sending")) after(() => flushOutbox(order.id).then(() => undefined));
+  // Likewise the copy of the order's files into its own folder, if it hasn't worked yet (task 06).
+  if (PAID.has(order.status) && !order.filesSecuredAt && !order.erasedAt) {
+    after(() => secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e)));
+  }
+  const story = getStory(order.story);
+  const refunded = (order.refunds ?? []).filter((r) => r.status === "succeeded").reduce((sum, r) => sum + r.amountCents, 0);
   return (
     <div className="mt-6 rounded-2xl bg-orange-50 p-4 text-left">
+      {/* The preview draft is kept until the payment is confirmed, so a failed payment can be retried. */}
+      {PAID.has(order.status) && <ClearDrafts />}
       <p className="font-extrabold">
-        {story?.cover} {story?.title ?? "Your movie"} starring {m.child_name}
+        {story?.cover} {story?.title ?? "Your movie"} starring {order.childName}
       </p>
       <p className="mt-1 text-sm text-muted">
-        {m.offer === "pack3" ? "3-movie pack" : "1 movie"} · Paid {((s.amount_total ?? 0) / 100).toFixed(2)}{" "}
-        {s.currency?.toUpperCase()} · Updates go to {s.customer_details?.email ?? s.customer_email}
+        Order {orderNumber(order.id)} · {usd(order.amountCents)} · Updates go to {order.email}
       </p>
-      {m.offer === "pack3" && (
-        <p className="mt-2 text-sm font-bold">Reply to your confirmation email with the 2 other stories you&apos;d like.</p>
+      <p className="mt-2 text-sm font-bold">{STATUS[order.status]}</p>
+      {order.dueAt && PAID.has(order.status) && !order.deliveredAt && <p className="mt-1 text-sm text-muted">Due by {dueText(order.dueAt)}.</p>}
+      {order.status === "delivered" && !order.erasedAt && <ResendLink order={order.id} />}
+      {refunded > 0 && (
+        <p className="mt-1 text-sm text-muted">
+          {usd(refunded)} refunded to your original payment method (banks usually show it within 5–10 business days).
+        </p>
       )}
     </div>
   );
@@ -36,7 +76,6 @@ async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_
 export default function Success(props: PageProps<"/success">) {
   return (
     <div className="mx-auto max-w-xl px-4 py-14 text-center">
-      <ClearDrafts />
       <div className="card relative overflow-hidden p-8 sm:p-10">
         <div aria-hidden className="pointer-events-none absolute inset-x-0 top-0 flex justify-around text-2xl">
           {["🎉", "⭐", "🎊", "✨", "🎈"].map((e, i) => (
@@ -46,10 +85,10 @@ export default function Success(props: PageProps<"/success">) {
           ))}
         </div>
         <p className="mt-6 text-6xl">🎬</p>
-        <h1 className="mt-4 font-display text-3xl font-bold sm:text-4xl">Your movie is in production!</h1>
-        <p className="mt-3 text-lg text-muted">Thank you! Our studio has started on your movie.</p>
+        <h1 className="mt-4 font-display text-3xl font-bold sm:text-4xl">Thank you for your order!</h1>
+        <p className="mt-3 text-lg text-muted">Here&apos;s where your movie is right now.</p>
         <Suspense fallback={null}>
-          <OrderSummary searchParams={props.searchParams as Promise<{ session_id?: string }>} />
+          <OrderSummary searchParams={props.searchParams as Promise<{ session_id?: string; order?: string }>} />
         </Suspense>
         <ol className="mt-6 space-y-3 text-left">
           <li className="flex gap-3">
@@ -66,7 +105,11 @@ export default function Success(props: PageProps<"/success">) {
           </li>
         </ol>
         <p className="mt-6 text-sm text-muted">
-          Questions or a change? Email <a className="underline" href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>.
+          Questions or a change? Email{" "}
+          <span className="underline">
+            <SupportEmail fallback="us by replying to your confirmation email" />
+          </span>
+          .
         </p>
         <Link href="/" className="btn btn-primary mt-6">
           Back to the stories

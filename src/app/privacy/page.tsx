@@ -1,13 +1,14 @@
 import type { Metadata } from "next";
 import LegalPage from "@/components/LegalPage";
-import { BRAND, COMPANY, SUPPORT_EMAIL } from "@/lib/offers";
+import SupportEmail from "@/components/SupportEmail";
+import { BRAND, COMPANY } from "@/lib/offers";
 
 export const metadata: Metadata = { title: "Privacy Policy" };
 
 export default function Privacy() {
-  const mail = <a href={`mailto:${SUPPORT_EMAIL}`}>{SUPPORT_EMAIL}</a>;
+  const mail = <SupportEmail />;
   return (
-    <LegalPage title="Privacy Policy" updated="November 29, 2026">
+    <LegalPage title="Privacy Policy" updated="December 14, 2026">
       <p>
         {BRAND} (the &ldquo;Service&rdquo;) is operated by {COMPANY} (&ldquo;we&rdquo;, &ldquo;us&rdquo;). We make
         personalized animated movies in which a child is the hero. Because that involves a child&apos;s photo, we
@@ -17,8 +18,11 @@ export default function Privacy() {
       <h2>The short version</h2>
       <ul>
         <li>We use your child&apos;s photos only to create their character, preview and movie.</li>
-        <li>We never sell or share them, never publish them, and never use them to train AI models.</li>
-        <li>Original photos and previews are deleted automatically within 31 days. Ask us and we&apos;ll delete them sooner.</li>
+        <li>We never sell them, never publish them, and we don&apos;t use them to train AI models.</li>
+        <li>
+          Original photos and previews are deleted automatically within 31 days. You can delete them yourself at any time
+          from the preview page, or ask us.
+        </li>
         <li>The Service is meant for parents and other adults. It is not directed to children.</li>
       </ul>
 
@@ -27,7 +31,10 @@ export default function Privacy() {
       <ul>
         <li>
           <strong>About the child:</strong> first name, age, your relationship to the child, and one to four
-          photos. Please don&apos;t send anything else about the child.
+          photos. If you like, how the name is pronounced and the movie&apos;s last line (the dedication). When you
+          listen to the name before ordering, the narrator&apos;s short recording of that line is kept with your preview,
+          and with your order if you buy, because the movie ends with it. Please don&apos;t send anything else about the
+          child.
         </li>
         <li>
           <strong>About you:</strong> your email address, and the details you choose to send us when you contact us.
@@ -41,7 +48,9 @@ export default function Privacy() {
       <p>
         Basic technical data needed to run and secure the Service, such as IP address, browser type and request logs.
         Your browser also keeps your in-progress preview on your own device (local storage) so you can pick up where
-        you left off. We don&apos;t use advertising cookies.
+        you left off. When we compare two versions of the preview, it also keeps a random number there, so you see the
+        same version each time; we count anonymously how each version does, never with your name, email or photos.
+        We don&apos;t use advertising cookies.
       </p>
 
       <h2>How we use information</h2>
@@ -58,11 +67,24 @@ export default function Privacy() {
       </p>
 
       <h2>Who we share it with</h2>
-      <p>Only with service providers that help us run the Service, under contracts that limit their use to that purpose:</p>
+      <p>Only with the service providers that run parts of the Service for us, for that purpose only:</p>
       <ul>
-        <li>AI image and video generation providers (for example, fal.ai), to create the artwork and animation;</li>
-        <li>Cloud hosting and storage providers (for example, Vercel and Backblaze);</li>
-        <li>Stripe, to process payments; and an email provider, to send order emails.</li>
+        <li>
+          <strong>fal.ai</strong> (USA): runs the AI models that draw, animate and narrate the movie (currently image models
+          from Google, video models from Kling and voice and music models from ElevenLabs). It receives the photos, the
+          first name and the pictures it makes. Files it stores for us expire after 30 days.
+        </li>
+        <li>
+          <strong>Backblaze</strong> (USA): private storage for photos, previews and finished movies.
+        </li>
+        <li>
+          <strong>Vercel</strong> (USA): hosts the website. <strong>Upstash</strong>: our order database (order details,
+          first name, email, order status; no photos).
+        </li>
+        <li>
+          <strong>Stripe</strong>: payments. It receives your email and an order number, never the child&apos;s name or
+          photos. <strong>Resend</strong>: order emails.
+        </li>
       </ul>
       <p>
         We may also disclose information if required by law, to protect rights and safety, or as part of a merger or
@@ -71,9 +93,20 @@ export default function Privacy() {
 
       <h2>How long we keep it</h2>
       <ul>
-        <li>Original photos and preview images: deleted automatically within 31 days.</li>
-        <li>Your finished movie: kept for up to 12 months so you can re-download it, unless you ask us to delete it sooner.</li>
-        <li>Order and payment records: kept as long as required for accounting and tax purposes (they don&apos;t include photos).</li>
+        <li>
+          Original photos and preview pictures and clips: deleted automatically within 31 days (copies at our AI provider
+          expire after 30 days). You can delete them sooner yourself on the preview page (&ldquo;Delete my photos and this
+          preview&rdquo;).
+        </li>
+        <li>
+          When you order: the photos, character and scenes used for your movie, and the movie itself, are kept for up to 12
+          months so you can watch and re-download it. Ask us and we erase them sooner; we then also turn off your movie
+          link. Copies at our AI provider can&apos;t be deleted early by us and expire after 30 days.
+        </li>
+        <li>
+          Order and payment records: kept as long as required for accounting and tax purposes. After an erase they no
+          longer contain the child&apos;s name, your email or any photos.
+        </li>
       </ul>
 
       <h2>Children&apos;s privacy</h2>
@@ -96,9 +129,10 @@ export default function Privacy() {
 
       <h2>Security</h2>
       <p>
-        Photos are stored in private storage, accessed over encrypted connections, and shared only through links that
-        are hard to guess or expire. No method of transmission or storage is 100% secure, but we work hard to protect
-        your information.
+        Files are sent over encrypted connections and reachable only through long, random links. Your finished movie is
+        shared only through a private link that we can turn off at any time; it opens the file through an address that
+        expires within minutes. No method of transmission or storage is 100% secure, but we work hard to protect your
+        information.
       </p>
 
       <h2>International transfers</h2>
