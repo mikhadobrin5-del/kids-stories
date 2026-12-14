@@ -30,7 +30,7 @@ export function hookValid(orderId: string, sig: string): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function resultUrl(kind: JobKind, data: unknown): string | null {
+export function resultUrl(kind: JobKind, data: unknown): string | null {
   if (kind === "still") return firstImageUrl(data);
   if (kind === "clip") return firstVideoUrl(data);
   if (kind === "line") return firstAudioUrl(data);
@@ -70,20 +70,23 @@ export function falProvider(orderId: string): Provider {
     keep: (id, name, url, ext) => keepOrderFile(id, name, url, ext),
     discard: (ref) => eraseStored([ref]).then(() => undefined),
     url: (ref) => toUrl(ref, 6 * 3600),
-    async inspect(url): Promise<MediaInfo> {
-      const r = await falClient().subscribe(METADATA_MODEL, { input: { media_url: url } });
-      const m = (r.data as { media?: Record<string, unknown> }).media ?? {};
-      const res = (m.resolution ?? {}) as { width?: number; height?: number };
-      const audio = m.audio as { codec?: string } | undefined;
-      return {
-        container: String(m.container ?? ""),
-        codec: String(m.codec ?? ""),
-        duration: Number(m.duration ?? 0),
-        width: Number(res.width ?? 0),
-        height: Number(res.height ?? 0),
-        fps: Number(m.fps ?? 0),
-        audioCodec: audio?.codec ? String(audio.codec) : null,
-      };
-    },
+    inspect: inspectMedia,
+  };
+}
+
+/** What a media file is (container, codecs, length, size, frame rate), read by fal's ffmpeg metadata endpoint. */
+export async function inspectMedia(url: string): Promise<MediaInfo> {
+  const r = await falClient().subscribe(METADATA_MODEL, { input: { media_url: url } });
+  const m = (r.data as { media?: Record<string, unknown> }).media ?? {};
+  const res = (m.resolution ?? {}) as { width?: number; height?: number };
+  const audio = m.audio as { codec?: string } | undefined;
+  return {
+    container: String(m.container ?? ""),
+    codec: String(m.codec ?? ""),
+    duration: Number(m.duration ?? 0),
+    width: Number(res.width ?? 0),
+    height: Number(res.height ?? 0),
+    fps: Number(m.fps ?? 0),
+    audioCodec: audio?.codec ? String(audio.codec) : null,
   };
 }

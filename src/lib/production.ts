@@ -253,6 +253,24 @@ export function composeTracks(clips: string[], lines: string[], music: string | 
   return { tracks };
 }
 
+const vttTime = (ms: number) => {
+  const pad = (n: number, w = 2) => String(n).padStart(w, "0");
+  return `${pad(Math.floor(ms / 3_600_000))}:${pad(Math.floor(ms / 60_000) % 60)}:${pad(Math.floor(ms / 1000) % 60)}.${pad(ms % 1000, 3)}`;
+};
+
+/**
+ * WebVTT captions for a composed film: each narrated line on screen while it is spoken (the timing of composeTracks).
+ * Used for the site's sample movie; the delivered film's captions (audit task 13) use the same timing.
+ */
+export function filmCaptions(lines: string[]): string {
+  const cue = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\s+/g, " ").trim();
+  return [
+    "WEBVTT",
+    "",
+    ...lines.flatMap((text, i) => [String(i + 1), `${vttTime(i * SHOT_MS + VOICE_IN_MS)} --> ${vttTime((i + 1) * SHOT_MS - 250)}`, cue(text), ""]),
+  ].join("\n");
+}
+
 /** Automatic checks on the composed master. A person still watches it in Safari and Chrome before approval. */
 export function qcVerdict(m: MediaInfo, shots: number): Qc {
   const notes: string[] = [];
