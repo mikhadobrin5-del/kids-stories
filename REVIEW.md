@@ -15,6 +15,39 @@
 
 Автотесты не ходят в сеть: ключи провайдеров в `vitest.config.mts` пустые, платные вызовы замоканы.
 
+## Задача 10 — фото (14.12.2026)
+
+Статус: `IMPLEMENTED`, ждёт ревью Codex. Плюс студийный инструмент образца фильма (`82d7510`).
+
+| Что | Файлы | Тест | Результат |
+| --- | --- | --- | --- |
+| Один слот, «N photos added», ракурсы по желанию, нарисованные пары «хорошо / плохо», подсказки | `src/components/PhotoSlots.tsx`, `src/components/Wizard.tsx` | `tests/unit/photo-slots.test.ts` | проходит |
+| Проверки на устройстве: размытость (метрика Crete, как `skimage.measure.blur_effect`), темнота, разрешение, широкий кадр | `src/lib/photo-check.ts`, `src/lib/photo-prep.ts` | `tests/unit/photo-check.test.ts` (совпадение со scikit-image 0.26 до 1e-4; на фото «astronaut» 0,3996 против 0,3996) | проходит |
+| Обрезка 3:4 и поворот | `src/components/CropDialog.tsx`, `src/lib/photo-check.ts` (геометрия) | `tests/unit/photo-check.test.ts`; Playwright: сохранённая часть совпадает с рамкой, в том числе после поворота | совпадает |
+| HEIC | `src/lib/photo-prep.ts` (`heic2any`, MIT, грузится только для HEIC) | Playwright в Chromium (HEIC не открывает сам): HEIC из Pillow-heif и пример libheif конвертируются за 0,6–0,8 с; битый HEIC даёт понятный текст | проходит |
+| Поворот по EXIF и снятие EXIF | `src/lib/photo-prep.ts`, `src/lib/image-meta.ts`, `src/app/api/upload/route.ts` | Playwright: JPEG с ориентацией 6 и GPS загружается 1200×1600, стрелка вверху слева, EXIF нет; `tests/unit/image-meta.test.ts` (JPEG, PNG, WebP: пиксели совпадают, проверено в Pillow), `tests/routes/upload.test.ts` | проходит |
+| Метрики по устройствам и стоимость принятой фотографии | `src/lib/analytics.ts` (`trackUpload`, `deviceOf`, `cost_pot:free`), `src/lib/guard.ts`, `src/app/api/events/route.ts`, `src/components/OrderDesk.tsx` | `tests/routes/upload.test.ts` | проходит |
+| Образец фильма: сборка как у оплаченного, субтитры | `src/app/api/studio/sample/route.ts`, `src/lib/production.ts` (`filmCaptions`), `src/lib/fal-provider.ts` (`inspectMedia`, `resultUrl`) | `tests/routes/sample.test.ts` | проходит; живая сборка ждёт компьютера владельца |
+
+Проверка в Chromium (`next start`, все загрузки и события перехвачены, превью не запускалось):
+
+| Окно | Горизонтальная прокрутка | Рамка обрезки | Кнопка Done помещается |
+| --- | --- | --- | --- |
+| 320×460 | нет | 169×225 | да (447) |
+| 390×664 | нет | 300×400 | да |
+| 430×746 | нет | 300×400 | да |
+| 1280×800 | нет | 300×400 | да |
+
+Список форматов: iPhone (эмуляция iPhone 13) `image/jpeg,image/png,image/webp`; Android и компьютеры дополнительно HEIC.
+На настоящих телефонах это проверяется в Q01.
+
+```
+npm run check      → 0 ошибок линтера и типов; Test Files 34 passed (34), Tests 285 passed (285)
+npx next build     → успешно
+```
+
+Откат: `git revert` коммита задачи 10 (зависимость `heic2any` уходит вместе с ним).
+
 ## Задача 09 — ревью Codex, круг 2 (13.12.2026): замечаний нет
 
 Круг на `096da83`: «Didn't find any major issues». Задача 09 переведена в `VERIFIED (код)`. Открыто: образец

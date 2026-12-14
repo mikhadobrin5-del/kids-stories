@@ -2,7 +2,10 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MAX_PHOTOS, type Photo, PhotoSlots, SLOTS, SMALL_PX } from "@/components/PhotoSlots";
+import { CropDialog } from "@/components/CropDialog";
+import { MAX_PHOTOS, type Photo, PhotoSlots, SLOTS } from "@/components/PhotoSlots";
+import { type Crop, isWhole } from "@/lib/photo-check";
+import { PhotoError, forUpload, prepare, previewOf } from "@/lib/photo-prep";
 import DueBy from "@/components/DueBy";
 import Trailer, { type TrailerFrame } from "@/components/Trailer";
 import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSale, perMovie, usd } from "@/lib/offers";
@@ -127,7 +130,7 @@ function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
   return out;
 }
 
-const isImage = (f: File) => f.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(f.name);
+const isImage = (f: File) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
 
 class JobFailed extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -143,46 +146,22 @@ function savedDraft(key: string): { id?: unknown; photoRefs?: unknown } | null {
   }
 }
 
-async function decode(file: File): Promise<CanvasImageSource & { width: number; height: number }> {
-  try {
-    return await createImageBitmap(file);
-  } catch {
-    // Some browsers can't decode via createImageBitmap; fall back to an <img>.
-    const url = URL.createObjectURL(file);
-    try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      return img;
-    } catch {
-      throw new Error("This photo format can't be opened here. Please choose a JPG or PNG photo.");
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
-  }
-}
-
-// Downscale in the browser: faster upload on mobile data, and keeps us under serverless body limits.
-async function shrink(file: File): Promise<Blob> {
-  const img = await decode(file);
-  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(img.width * k);
-  canvas.height = Math.round(img.height * k);
-  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
-  if ("close" in img && typeof img.close === "function") img.close();
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not prepare this photo."))), "image/jpeg", 0.9),
-  );
-}
-
-async function uploadPhoto(file: File): Promise<string> {
+/** Uploads the kept part of a photo (crop and rotation applied, no hidden data). Counted per device (X-Draft). */
+async function uploadPhoto(p: Photo): Promise<string> {
   const form = new FormData();
-  form.append("photo", await shrink(file), "photo.jpg");
-  const r = await fetch("/api/upload", { method: "POST", body: form });
+  form.append("photo", await forUpload(p.file, p.crop), "photo.jpg");
+  const headers: Record<string, string> = draftForRequests ? { "X-Draft": draftForRequests } : {};
+  const r = await fetch("/api/upload", { method: "POST", headers, body: form });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "Upload failed. Please check your connection and try again.");
   return data.ref as string;
+}
+
+/** The photo step's anonymous events (task 10): never a name, a photo or a file name. */
+function photoEvent(event: "started" | "rejected" | "heic", reason?: string) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  void fetch("/api/events", { method: "POST", headers, body: JSON.stringify({ event, reason }), keepalive: true }).catch(() => undefined);
 }
 
 /**
@@ -272,6 +251,9 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   const [studioBusy, setStudioBusy] = useState<"" | "voice" | "music" | "portrait">("");
   const [studioError, setStudioError] = useState("");
   const [newPhotos, setNewPhotos] = useState(false);
+  const [preparing, setPreparing] = useState(0); // photos being opened on the device
+  const [cropping, setCropping] = useState<string | null>(null); // the photo in the crop dialog
+  const photoStarted = useRef(""); // the draft whose first photo was counted (task 10)
   const [now, setNow] = useState(0);
   const run = useRef(0);
   const preview = useRef(0); // which preview this page shows: a new one after "Start over" or a delete (see sameAs)
@@ -335,7 +317,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           return;
         }
         update({ phase: "working", stage: "upload", stageAt: nowMs() });
-        const refs = await Promise.all(list.map((p) => uploadPhoto(p.file)));
+        const refs = await Promise.all(list.map((p) => uploadPhoto(p)));
         if (!alive()) return;
         update({ photoRefs: refs });
       }
@@ -491,9 +473,29 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     };
   }, [d.phase]);
 
-  useEffect(() => () => photosRef.current.forEach((p) => URL.revokeObjectURL(p.url)), []);
+  useEffect(
+    () => () =>
+      photosRef.current.forEach((p) => {
+        URL.revokeObjectURL(p.baseUrl);
+        if (p.url !== p.baseUrl) URL.revokeObjectURL(p.url);
+      }),
+    [],
+  );
 
   const childName = d.name.trim() || "your child";
+  const cropPhoto = cropping ? photos.find((p) => p.id === cropping) : undefined;
+  const cropDialog = cropPhoto ? (
+    <CropDialog
+      key={cropPhoto.id}
+      src={cropPhoto.baseUrl}
+      width={cropPhoto.width}
+      height={cropPhoto.height}
+      initial={cropPhoto.crop}
+      name={childName}
+      onDone={(c) => void applyCrop(cropPhoto.id, c)}
+      onCancel={() => setCropping(null)}
+    />
+  ) : null;
   const scrollTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
 
   function next(e?: React.FormEvent) {
@@ -504,7 +506,8 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     if (s === 1 && !cleanName(d.name)) return setFormError(NAME_HINT);
     if (s === 1 && d.age === null) return setFormError(`Please choose how old ${childName} is.`);
     if (s === 1 && !d.relationship) return setFormError(`Please choose who you are to ${childName}.`);
-    if (s === 2 && !photos.length && !d.photoRefs.length) return setFormError(`Please add at least one photo of ${childName}.`);
+    if (s === 2 && preparing) return setFormError("Your photo is still opening. One moment…");
+    if (s === 2 && !photos.length && !d.photoRefs.length) return setFormError(`Please add a photo of ${childName}.`);
     if (s === 2 && !d.consent) return setFormError("Please confirm you have permission to use these photos.");
     if (s === 3) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) return setFormError("Please enter a valid email address.");
@@ -530,44 +533,93 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     scrollTop();
   }
 
-  // Photos fill the guided slots: the tapped one first, then the free ones in order.
-  // Several can be picked at once in the file dialog, or dragged onto the slots.
-  function addPhotos(list: File[], slot?: number) {
-    const files = list.filter(isImage);
-    const taken = new Set(photosRef.current.map((p) => p.slot));
+  const revoke = (p: Photo) => {
+    URL.revokeObjectURL(p.baseUrl);
+    if (p.url !== p.baseUrl) URL.revokeObjectURL(p.url);
+  };
+
+  /** Puts an opened photo into the slot asked for (or the first free one), in place of `replace` if given. */
+  function place(p: Awaited<ReturnType<typeof prepare>>, wanted?: number, replace?: string): boolean {
+    const old = replace ? photosRef.current.find((x) => x.id === replace) : undefined;
+    const list = old ? photosRef.current.filter((x) => x !== old) : photosRef.current;
+    const taken = new Set(list.map((x) => x.slot));
     const free = SLOTS.map((_, i) => i).filter((i) => !taken.has(i));
-    const order = slot !== undefined && free.includes(slot) ? [slot, ...free.filter((i) => i !== slot)] : free;
-    setFormError(
-      list.length && !files.length
-        ? "Please choose JPG, PNG or WebP photos."
-        : !order.length
-          ? `You already have ${MAX_PHOTOS} photos. Remove one to add another.`
-          : files.length > order.length
-            ? `Added the first ${order.length} photo${order.length > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.`
-            : "",
-    );
-    const added: Photo[] = files
-      .slice(0, order.length)
-      .map((file, k) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file), slot: order[k] }));
-    if (!added.length) return;
-    setPhotoList([...photosRef.current, ...added]);
+    if (!free.length) return false;
+    if (old) revoke(old);
+    const slot = old ? old.slot : wanted !== undefined && free.includes(wanted) ? wanted : free[0];
+    const url = URL.createObjectURL(p.file);
+    const photo: Photo = { id: crypto.randomUUID(), file: p.file, baseUrl: url, url, slot, width: p.width, height: p.height, short: p.short, crop: null, checks: p.checks };
+    setPhotoList([...list, photo]);
     if (dRef.current.phase === "form") update({ photoRefs: [] }); // a new set of photos gets uploaded fresh
-    // Flag photos with too little detail for a good likeness. It's a hint, not a block.
-    for (const p of added)
-      void decode(p.file)
-        .then((img) => {
-          const small = Math.min(img.width, img.height) < SMALL_PX;
-          if ("close" in img && typeof img.close === "function") img.close();
-          if (small) setPhotoList(photosRef.current.map((x) => (x.id === p.id ? { ...x, small } : x)));
-        })
-        .catch(() => {});
+    return true;
+  }
+
+  // Photos fill the guided slots: the tapped one first, then the free ones in order. Several can be picked at once
+  // in the file dialog, or dragged onto the slots. Task 10: each is opened on the device first (turned upright, HEIC
+  // converted, a clean working copy kept) and checked for blur, darkness and resolution: hints, never a block.
+  // A photo that can't be opened is turned away with a way that works.
+  async function addPhotos(list: File[], slot?: number, replace?: string) {
+    const files = list.filter(isImage);
+    if (list.length && !files.length) return setFormError("Please choose JPG, PNG or WebP photos.");
+    const room = MAX_PHOTOS - photosRef.current.length + (replace ? 1 : 0);
+    if (!room) return setFormError(`You already have ${MAX_PHOTOS} photos. Remove one to add another.`);
+    const take = files.slice(0, room);
+    if (!take.length) return;
+    setFormError(files.length > room ? `Adding the first ${room} photo${room > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.` : "");
+    if (photoStarted.current !== dRef.current.id) {
+      photoStarted.current = dRef.current.id;
+      photoEvent("started");
+    }
+    const mine = sameAs(preview); // "Start over" meanwhile: these photos belong to the old preview
+    setPreparing((n) => n + take.length);
+    let error = "";
+    // One at a time: a phone can run out of memory opening several big photos at once.
+    for (const [k, file] of take.entries()) {
+      try {
+        const p = await prepare(file);
+        if (!mine()) continue;
+        if (p.heic) photoEvent("heic");
+        if (!place(p, k === 0 ? slot : undefined, k === 0 ? replace : undefined)) error ||= `You already have ${MAX_PHOTOS} photos. Remove one to add another.`;
+      } catch (e) {
+        photoEvent("rejected", e instanceof PhotoError ? e.reason : "unreadable");
+        error ||= e instanceof Error && e.message ? e.message : "This photo couldn't be opened.";
+      } finally {
+        setPreparing((n) => Math.max(0, n - 1));
+      }
+    }
+    if (error && mine()) setFormError(error);
   }
 
   function removePhoto(id: string) {
     const p = photosRef.current.find((x) => x.id === id);
-    if (p) URL.revokeObjectURL(p.url);
-    setPhotoList(photosRef.current.filter((x) => x.id !== id));
+    if (!p) return;
+    revoke(p);
+    let rest = photosRef.current.filter((x) => x !== p);
+    // The main photo goes: the next one takes its place, so the form never shows extra angles without a main photo.
+    if (p.slot === 0 && rest.length) {
+      const first = rest.reduce((a, b) => (b.slot < a.slot ? b : a));
+      rest = rest.map((x) => (x === first ? { ...x, slot: 0 } : x));
+    }
+    setPhotoList(rest);
     if (dRef.current.phase === "form") update({ photoRefs: [] });
+  }
+
+  /** Task 10: keep only the crop (and rotation) of a photo, then check the kept part again. */
+  async function applyCrop(id: string, crop: Crop) {
+    setCropping(null);
+    const p = photosRef.current.find((x) => x.id === id);
+    if (!p) return;
+    const keep = isWhole(crop) && crop.rotate === 0 ? null : crop;
+    const view = await previewOf(p.file, keep, p.short).catch(() => null);
+    const now = photosRef.current.find((x) => x.id === id);
+    if (!view || !now) {
+      if (view) URL.revokeObjectURL(view.url); // removed meanwhile
+      if (!view) setFormError("This crop couldn't be made. Please try again.");
+      return;
+    }
+    if (now.url !== now.baseUrl) URL.revokeObjectURL(now.url);
+    setPhotoList(photosRef.current.map((x) => (x.id === id ? { ...x, crop: keep, url: view.url, checks: view.checks } : x)));
+    if (dRef.current.phase === "form") update({ photoRefs: [] }); // the kept part is a new photo to upload
   }
 
   function retry() {
@@ -615,6 +667,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     run.current++;
     preview.current++;
     update(startOverPatch()); // a new preview is a new draft: never the (maybe paid) order of the old one
+    photosRef.current.forEach(revoke);
     setPhotoList([]);
     scrollTop();
   }
@@ -718,9 +771,9 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     setStudioBusy("portrait");
     setStudioError("");
     try {
-      const refs = await Promise.all(list.map((p) => uploadPhoto(p.file)));
+      const refs = await Promise.all(list.map((p) => uploadPhoto(p)));
       update({ photoRefs: refs, portraits: [], portraitJobs: [] });
-      list.forEach((p) => URL.revokeObjectURL(p.url));
+      list.forEach(revoke);
       setPhotoList([]);
       setNewPhotos(false);
     } catch (e) {
@@ -1094,7 +1147,16 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
               </div>
               {newPhotos && (
                 <div className="space-y-3 rounded-2xl bg-white p-3">
-                  <PhotoSlots photos={photos} name={childName} onAdd={addPhotos} onRemove={removePhoto} />
+                  <PhotoSlots
+                    photos={photos}
+                    name={childName}
+                    preparing={preparing}
+                    open
+                    onAdd={(f, slot, replace) => void addPhotos(f, slot, replace)}
+                    onRemove={removePhoto}
+                    onCrop={setCropping}
+                  />
+                  {cropDialog}
                   {formError && <p className="text-sm font-bold text-red-700">{formError}</p>}
                   <button onClick={swapPhotos} disabled={!!studioBusy || !photos.length} className="btn btn-primary w-full">
                     {studioBusy === "portrait" ? "Uploading and painting…" : "Use these photos · paint 4 portraits ($0.16)"}
@@ -1473,13 +1535,17 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       {d.step === 2 && (
         <div key="s2" className="mt-6 animate-rise space-y-5">
           <div>
-            <h2 className="font-display text-2xl font-bold sm:text-3xl">Add photos of {childName}</h2>
-            <p className="mt-1 text-muted">
-              Good photos make a movie that really looks like {childName}. Fill the slots, or select several photos at
-              once<span className="hidden sm:inline">, or drag them here</span>.
-            </p>
+            <h2 className="font-display text-2xl font-bold sm:text-3xl">Add a photo of {childName}</h2>
+            <p className="mt-1 text-muted">A clear photo makes a movie that really looks like {childName}. It stays on this device until you create the preview.</p>
           </div>
-          <PhotoSlots photos={photos} name={childName} onAdd={addPhotos} onRemove={removePhoto} />
+          <PhotoSlots
+            photos={photos}
+            name={childName}
+            preparing={preparing}
+            onAdd={(f, slot, replace) => void addPhotos(f, slot, replace)}
+            onRemove={removePhoto}
+            onCrop={setCropping}
+          />
           {!photos.length && d.photoRefs.length > 0 && (
             <p className="rounded-2xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">
               ✓ {d.photoRefs.length} photo{d.photoRefs.length > 1 ? "s" : ""} already uploaded. Add new ones to replace them.
@@ -1583,6 +1649,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           {d.step === 3 ? `Create ${d.name.trim() ? `${d.name.trim()}'s` : "the"} free preview ✨` : "Continue →"}
         </button>
       </div>
+      {cropDialog}
     </form>
   );
 }

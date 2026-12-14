@@ -55,7 +55,8 @@ async function put(key: string, body: Uint8Array, contentType: string): Promise<
 /** Store the child's original photo. Lives under photos/ (auto-deleted by the bucket lifecycle rule). */
 export async function storePhoto(file: File): Promise<string> {
   if (!b2()) return falClient().storage.upload(file, { lifecycle: { expiresIn: "30d" } });
-  return put(`photos/${crypto.randomUUID()}.jpg`, new Uint8Array(await file.arrayBuffer()), "image/jpeg");
+  const ext = file.type === "image/png" ? "png" : file.type === "image/webp" ? "webp" : "jpg";
+  return put(`photos/${crypto.randomUUID()}.${ext}`, new Uint8Array(await file.arrayBuffer()), TYPES[ext]);
 }
 
 /** Copy a finished fal result into our bucket under previews/, keyed by the job id (idempotent). */

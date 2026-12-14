@@ -41,7 +41,8 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 
 | Path | Does | Budget pot · reserved | Limit (per IP per hour) |
 | --- | --- | --- | --- |
-| `/api/upload` | Stores one photo (browser already downscaled it to ≤1600 px JPEG) | — | upload 20 |
+| `/api/upload` | Stores one photo (the browser already cropped, turned and re-encoded it: ≤1600 px JPEG). Checks the type by its bytes and strips EXIF/XMP/comments (`src/lib/image-meta.ts`); counts accepted and refused photos per device | — | upload 20 |
+| `/api/events` | The photo step's anonymous events from the browser: `started`, `rejected` (reason `heic`/`unreadable`), `heic` (converted). Nothing else is accepted | — | events 120 |
 | `/api/preview/avatar` | Submits the hero portrait job; `count` 2–4 variants is a studio tool | free 4¢ · studio 4¢ × count | avatar 10 / portraits 6 |
 | `/api/preview/scenes` | Submits all story scenes, one scene (`only`) or the poster (`poster`, studio) | free 4¢ × scenes · studio 4¢ | scenes 10 / repaint 30 |
 | `/api/preview/check` | Face check of a painted scene against the photos (vision LLM, 0–10) | free 1¢ | check 80 |
@@ -50,6 +51,7 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/media` (GET) | Same-origin address for generated media (images proxied, video/audio redirected to a signed URL). Never serves `photos/` | — | — |
 | `/api/studio/voice` | Narrates every scene with the child's name (EN or RU) | studio 2¢ × lines | voice 12 |
 | `/api/studio/music` | Composes a story soundtrack once (then pinned in `stories.ts`) | studio 120¢ | music 3 |
+| `/api/studio/sample` | `POST` composes a finished studio cut into one MP4 with the paid master's tracks (`composeTracks`) and uploads WebVTT captions (`filmCaptions`); `GET ?id=&story=` reports progress and the master's checks. For the landing page's sample (`NEXT_PUBLIC_SAMPLE_*`), only with the family's permission | studio 5¢ | sample 6 / api 300 |
 | `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
 | `/api/checkout` | Creates or resumes the order for this draft and its Checkout Session, only while sales are open (else 503) | — | checkout 30 |
 | `/api/stripe/webhook` | Verifies, de-duplicates and applies Checkout events to the order (see "Orders and payments") | — | — |
@@ -92,7 +94,16 @@ photos ──upload──▶ refs ──avatar──▶ hero portrait ──scen
                                                                    └─▶ studio: 10 s shot per scene + narration + music
 ```
 
-1. The wizard has 3 steps: the hero (name, age, relationship), photos (1–4 guided slots, look, consent), email.
+1. The wizard has 3 steps: the hero (name, age, relationship), photos (one main slot, up to 3 optional angles, look,
+   consent), email.
+   **On the device first** (task 10, `src/lib/photo-prep.ts`, `src/lib/photo-check.ts`): each photo is decoded upright
+   (EXIF orientation), HEIC that the browser can't open is converted by `heic2any` (loaded only then; iPhones get the
+   JPEG/PNG/WebP list, so iOS converts itself), and an upright JPEG working copy of ≤2048 px replaces the file (no
+   hidden data from here on). Checks on the kept part at 512 px: blur (Crete et al., as scikit-image's
+   `blur_effect`, > 0.62), darkness (mean luma < 0.2), resolution (shorter side < 700 px, < 480 px for a crop), wide
+   (likely a group): each gives a concrete hint, never a block. The crop dialog (`src/components/CropDialog.tsx`)
+   keeps a 3:4 part and a quarter-turn rotation; the upload is that part at ≤1600 px. Photos stay on the device until
+   the preview starts.
 2. The browser uploads the photos, submits fal queue jobs and polls `/api/job` until each is done.
    Job ids are saved in the draft, so a reload resumes polling instead of paying again.
 3. Each scene gets the approved portrait **and** the real photos as references (`scenePrompt` in `src/lib/ai.ts`),
@@ -285,6 +296,12 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   reached a stage (`preview`, `checkout`, `paid`, `delivered`, `refunded`, once per funnel), AI spend per endpoint
   (`cost:avatar`, `cost:scenes`, …, `cost:production`), payments and refunds per currency (cents and count), and
   `paid_funnel_cost_cents`: what the previews of the funnels that paid that day cost.
+- **Photo uploads** (task 10): per device class (`ios`, `android`, `mac-safari`, `mac-other`, `windows`, `other`,
+  from the user agent; the agent itself is never kept) and once per funnel: `uploads:started` (first photo chosen),
+  `uploads:rejected` (couldn't be opened on the device; reason `heic`/`unreadable`), `uploads:heic` (converted),
+  `uploads:ok` (stored), `uploads:failed` (reason `type`/`size`/`store`). `uploads:photos_ok` counts every stored photo;
+  `cost_pot:free` is the free previews' spend (`admit()` passes its pot). The desk shows accepted/started per device
+  and the cost of one accepted photo (`cost_pot:free` ÷ `photos_ok`).
 - **A funnel** is an HMAC of the draft id (`ANALYTICS_SALT`), never the draft id itself. The preview page sends its
   draft id as `X-Draft`; `admit()` counts each reservation (minus what is given back) toward the endpoint and the
   funnel. No name, email, photo, file reference, IP or order content is stored (a test scans every key and value).

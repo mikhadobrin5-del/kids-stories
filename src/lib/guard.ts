@@ -1,5 +1,5 @@
 import "server-only";
-import { trackSpend } from "@/lib/analytics";
+import { deploymentMode, trackSpend } from "@/lib/analytics";
 import { type Pot, notSubmitted, release, reserve } from "@/lib/budget";
 import { isStudio } from "@/lib/studio";
 
@@ -14,6 +14,7 @@ const HOUR = 60 * 60 * 1000;
 
 export const LIMITS = {
   upload: 20,
+  events: 120, // the browser's anonymous photo-step events (task 10)
   avatar: 10,
   portraits: 6, // studio: 4 portrait variants per call
   repaint: 30, // studio: repaint one scene
@@ -102,11 +103,11 @@ export async function admit(request: Request, action: keyof typeof LIMITS, pot: 
   if (!reservation) return { refused: Response.json({ error: OVER[pot], code: "daily_limit" }, { status: 503 }) };
   // Analytics (task 08): spend per endpoint, and per preview funnel when the browser names its draft (X-Draft).
   const draft = request.headers.get("x-draft") ?? "";
-  await trackSpend(action, cents, draft);
+  await trackSpend(action, cents, draft, Date.now(), deploymentMode(), pot);
   const giveBack = async (c?: number) => {
     const before = reservation.released;
     await release(reservation, c);
-    await trackSpend(action, -(reservation.released - before), draft);
+    await trackSpend(action, -(reservation.released - before), draft, Date.now(), deploymentMode(), pot);
   };
   return {
     refused: null,

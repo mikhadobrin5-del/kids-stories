@@ -428,11 +428,41 @@ type DayNumbers = {
   totalCostCents: number;
   paidFunnelCostCents: number;
   money: Record<string, { paidCents: number; payments: number; refundedCents: number; refunds: number }>;
+  uploads?: {
+    devices: Record<string, Record<string, number>>;
+    reasons: Record<string, number>;
+    photosOk: number;
+    freeCostCents: number;
+    centsPerAcceptedPhoto: number | null;
+  };
 };
 type Reconciliation = {
   rows: { currency: string; ours: { paidCents: number; refundedCents: number }; stripe: { paidCents: number; refundedCents: number }; match: boolean }[];
   match: boolean;
 };
+
+/** Task 10: photo uploads per device (started → accepted), why photos were turned away, the cost of an accepted photo. */
+function UploadNumbers({ u }: { u: NonNullable<DayNumbers["uploads"]> }) {
+  const rows = Object.entries(u.devices).filter(([, e]) => Object.values(e).some(Boolean));
+  const reasons = Object.entries(u.reasons).filter(([, v]) => v);
+  return (
+    <>
+      <p>
+        Photo uploads (accepted / started):{" "}
+        {rows.length
+          ? rows
+              .map(([d, e]) => `${d} ${e.ok}/${e.started}${e.started ? ` (${Math.round((100 * e.ok) / e.started)}%)` : ""}${e.rejected ? `, ${e.rejected} turned away` : ""}${e.heic ? `, ${e.heic} HEIC converted` : ""}`)
+              .join(" · ")
+          : "none"}
+      </p>
+      {reasons.length > 0 && <p>Why: {reasons.map(([k, v]) => `${k} ${v}`).join(" · ")}</p>}
+      <p>
+        {u.photosOk} photos accepted · free previews cost {usd(u.freeCostCents)}
+        {u.centsPerAcceptedPhoto !== null ? ` · ${usd(u.centsPerAcceptedPhoto)} per accepted photo` : ""}
+      </p>
+    </>
+  );
+}
 
 /** Task 08: one day's anonymous funnel, AI spend, payments and refunds, and the check against Stripe. */
 function Numbers() {
@@ -478,6 +508,7 @@ function Numbers() {
             AI spend {usd(r.totalCostCents)}: {Object.entries(r.costCents).filter(([, v]) => v).map(([k, v]) => `${k} ${usd(v)}`).join(" · ") || "none"}
           </p>
           <p>Previews behind today&apos;s paid orders cost {usd(r.paidFunnelCostCents)}.</p>
+          {r.uploads && <UploadNumbers u={r.uploads} />}
           {Object.entries(r.money).map(([c, m]) => (
             <p key={c}>
               {c.toUpperCase()}: paid {usd(m.paidCents)} ({m.payments}) · refunded {usd(m.refundedCents)} ({m.refunds})

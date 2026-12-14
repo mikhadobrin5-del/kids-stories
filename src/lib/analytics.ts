@@ -64,13 +64,64 @@ export const trackStage = (stage: Stage, draftId: string, mode: Mode, at = Date.
  * Generation spend as reserved from the daily budget (negative when a reservation is given back). With the
  * preview's draft id (the browser sends it as X-Draft) it also counts toward that funnel, which reaches "preview".
  */
-export function trackSpend(kind: string, cents: number, draftId = "", at = Date.now(), mode = deploymentMode()): Promise<void> {
+export function trackSpend(kind: string, cents: number, draftId = "", at = Date.now(), mode = deploymentMode(), pot?: "free" | "studio"): Promise<void> {
   return safe(`spend ${kind}`, async () => {
     if (!cents) return;
     const linked = DRAFT_ID.test(draftId);
     await kv().apply([
-      { incr: [stat(mode, dayOf(at), `cost:${kind}`, cents), ...(linked ? [{ key: `funnel:${funnelId(draftId)}:cents`, by: cents, ttlSeconds: FUNNEL_TTL }] : [])] },
+      {
+        incr: [
+          stat(mode, dayOf(at), `cost:${kind}`, cents),
+          // The free previews' own spend, for the cost of one accepted photo (task 10).
+          ...(pot ? [stat(mode, dayOf(at), `cost_pot:${pot}`, cents)] : []),
+          ...(linked ? [{ key: `funnel:${funnelId(draftId)}:cents`, by: cents, ttlSeconds: FUNNEL_TTL }] : []),
+        ],
+      },
       ...(cents > 0 ? reach("preview", draftId, mode, at) : []),
+    ]);
+  });
+}
+
+// ——— Photo uploads by device (task 10) ———
+// Each event is counted once per preview funnel and device: how many families who start adding a photo get one
+// accepted, on which kind of phone or computer, and why the others don't. A device is a coarse class from the
+// browser's user agent (no version, no model): never anything that identifies a person.
+
+export const DEVICES = ["ios", "android", "mac-safari", "mac-other", "windows", "other"] as const;
+export type Device = (typeof DEVICES)[number];
+
+export function deviceOf(userAgent: string | null): Device {
+  const ua = userAgent ?? "";
+  if (/iPhone|iPad|iPod/.test(ua)) return "ios";
+  if (/Android/.test(ua)) return "android";
+  if (/Macintosh|Mac OS X/.test(ua)) return /Safari\//.test(ua) && !/Chrome|Chromium|CriOS|Edg|Firefox|FxiOS|OPR/.test(ua) ? "mac-safari" : "mac-other";
+  if (/Windows/.test(ua)) return "windows";
+  return "other";
+}
+
+/**
+ * started: the family chose their first photo. rejected: a photo couldn't be used on the device (its reason: heic,
+ * unreadable). heic: an HEIC photo was converted on the device. ok: our server stored a photo. failed: it refused or
+ * couldn't store one (its reason: type, size, store).
+ */
+export const UPLOAD_EVENTS = ["started", "rejected", "heic", "ok", "failed"] as const;
+export type UploadEvent = (typeof UPLOAD_EVENTS)[number];
+export const UPLOAD_REASONS = { rejected: ["heic", "unreadable"], failed: ["type", "size", "store"] } as const;
+
+export function trackUpload(event: UploadEvent, draftId: string, device: Device, opts: { reason?: string; photos?: number; at?: number; mode?: Mode } = {}): Promise<void> {
+  return safe(`upload ${event}`, async () => {
+    if (!DRAFT_ID.test(draftId)) return;
+    const at = opts.at ?? Date.now();
+    const mode = opts.mode ?? deploymentMode();
+    const day = dayOf(at);
+    const reasons: readonly string[] = event === "rejected" || event === "failed" ? UPLOAD_REASONS[event] : [];
+    const reason = opts.reason && reasons.includes(opts.reason) ? opts.reason : "";
+    const once = (suffix: string) => ({ key: `funnel:${funnelId(draftId)}:upload:${suffix}`, value: day, ttlSeconds: FUNNEL_TTL });
+    await kv().apply([
+      { once: once(`${event}:${device}`), incr: [stat(mode, day, `uploads:${event}:${device}`, 1)] },
+      ...(reason ? [{ once: once(`${event}:${reason}`), incr: [stat(mode, day, `uploads:${event}:${reason}`, 1)] }] : []),
+      // Every stored photo counts here (a family may send up to four): the denominator of "cost per accepted photo".
+      ...(event === "ok" && opts.photos ? [{ incr: [stat(mode, day, "uploads:photos_ok", opts.photos)] }] : []),
     ]);
   });
 }
@@ -145,6 +196,15 @@ export type DayReport = {
   /** What the previews of the funnels that paid this day cost (spend linked to confirmed payments). */
   paidFunnelCostCents: number;
   money: Record<string, { paidCents: number; payments: number; refundedCents: number; refunds: number }>;
+  /** Task 10: photo uploads per device, why photos were turned away, and what one accepted photo cost in previews. */
+  uploads: {
+    devices: Record<Device, Record<UploadEvent, number>>;
+    reasons: Record<string, number>;
+    photosOk: number;
+    freeCostCents: number;
+    /** Free-preview spend ÷ photos stored that day (null without any). */
+    centsPerAcceptedPhoto: number | null;
+  };
 };
 
 /** One day's counters. */
@@ -160,6 +220,18 @@ export async function dayReport(day: string, mode: Mode): Promise<DayReport> {
       ] as const),
     ),
   );
+  const devices = Object.fromEntries(
+    await Promise.all(
+      DEVICES.map(async (d) => [d, Object.fromEntries(await Promise.all(UPLOAD_EVENTS.map(async (e) => [e, await read(`uploads:${e}:${d}`)] as const)))] as const),
+    ),
+  ) as Record<Device, Record<UploadEvent, number>>;
+  const reasons = Object.fromEntries(
+    await Promise.all(
+      (Object.entries(UPLOAD_REASONS) as [string, readonly string[]][]).flatMap(([e, rs]) => rs.map(async (r) => [`${e}:${r}`, await read(`uploads:${e}:${r}`)] as const)),
+    ),
+  );
+  const photosOk = await read("uploads:photos_ok");
+  const freeCostCents = await read("cost_pot:free");
   return {
     day,
     mode,
@@ -168,6 +240,7 @@ export async function dayReport(day: string, mode: Mode): Promise<DayReport> {
     totalCostCents: Object.values(costCents).reduce((a, b) => a + b, 0),
     paidFunnelCostCents: await read("paid_funnel_cost_cents"),
     money,
+    uploads: { devices, reasons, photosOk, freeCostCents, centsPerAcceptedPhoto: photosOk ? Math.round((freeCostCents / photosOk) * 10) / 10 : null },
   };
 }
 
