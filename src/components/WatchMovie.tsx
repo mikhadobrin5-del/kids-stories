@@ -3,10 +3,12 @@
 import { useSearchParams } from "next/navigation";
 import { useState } from "react";
 import { SUPPORT_EMAIL } from "@/lib/offers";
+import { shareLink, sharedNote } from "@/lib/share-link";
 
 export default function WatchMovie() {
   const t = useSearchParams().get("t") ?? "";
   const [broken, setBroken] = useState(false);
+  const [shared, setShared] = useState("");
   const src = `/api/watch?t=${encodeURIComponent(t)}`;
   if (!t || broken) {
     return (
@@ -17,18 +19,37 @@ export default function WatchMovie() {
   }
   return (
     <div className="space-y-4">
+      {/* Task 13: a cover before it plays, captions with the lines (CC), a download that works on phones. */}
       <video
         className="w-full rounded-2xl bg-black shadow-lg"
         src={src}
+        poster={`${src}&part=cover`}
         controls
         playsInline
         preload="metadata"
         onError={() => setBroken(true)}
-      />
-      <a className="btn btn-primary" href={`${src}&download=1`}>
-        Download the movie (MP4)
-      </a>
-      <p className="text-sm text-muted">This link is private. Please don&apos;t share it publicly; ask us any time to turn it off.</p>
+      >
+        <track kind="captions" src={`${src}&part=captions`} srcLang="en" label="Captions" />
+      </video>
+      <div className="flex flex-wrap gap-3">
+        <a className="btn btn-primary" href={`${src}&download=1`} download="my-movie.mp4">
+          Download the movie (MP4)
+        </a>
+        <button
+          type="button"
+          className="btn btn-ghost"
+          onClick={async () => {
+            setShared(sharedNote(await shareLink(window.location.href, "Our movie")));
+          }}
+        >
+          Send the link to another device
+        </button>
+      </div>
+      {shared && <p className="text-sm font-bold text-emerald-700">{shared}</p>}
+      <p className="text-sm text-muted">
+        On a phone, the download goes to your Files or Downloads. The link works on any device until you ask us to turn it off; please
+        don&apos;t share it publicly.
+      </p>
     </div>
   );
 }

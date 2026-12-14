@@ -24,7 +24,7 @@ export type Stage = "preview" | "checkout" | "paid" | "delivered" | "refunded";
 
 export const STAGES: Stage[] = ["preview", "checkout", "paid", "delivered", "refunded"];
 /** Spend kinds: the guard's actions (each paid endpoint) plus the production worker. */
-export const SPEND_KINDS = ["avatar", "portraits", "repaint", "scenes", "clip", "film", "voice", "voicecheck", "music", "check", "sample", "production"] as const;
+export const SPEND_KINDS = ["avatar", "portraits", "repaint", "scenes", "clip", "film", "voice", "voicecheck", "trailer", "music", "check", "sample", "production"] as const;
 /** Currencies we sell in (orders are USD today); reconciliation also reports any other currency Stripe returns. */
 export const CURRENCIES = ["usd"];
 

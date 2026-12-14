@@ -218,6 +218,24 @@ describe("the family's movie link (task 06)", () => {
     expect(dl.headers.get("location")).toContain("attachment");
   });
 
+  it("gives the movie's cover and captions through the same link, and only while it works (task 13)", async () => {
+    await readyOrder();
+    const t = (await deliveryLink(id))!;
+    const cover = await watch(watchUrl(t, "&part=cover"));
+    expect(cover.status).toBe(302);
+    expect(cover.headers.get("location")).toBe(`https://signed.test/orders/${id}/scene-1.jpg?ttl=600`);
+    const cc = await watch(watchUrl(t, "&part=captions"));
+    expect(cc.headers.get("content-type")).toBe("text/vtt; charset=utf-8");
+    const vtt = await cc.text();
+    expect(vtt.startsWith("WEBVTT")).toBe(true);
+    expect(vtt).toContain("Zorbalina"); // the name as the family typed it
+    expect(vtt).toContain(`00:00:${String((story.scenes.length - 1) * 10).padStart(2, "0")}.500 --> `);
+    expect(cc.headers.get("cache-control")).toBe("no-store");
+    await revokeDeliveryLink(id);
+    expect((await watch(watchUrl(t, "&part=captions"))).status).toBe(404);
+    expect((await watch(watchUrl(t, "&part=cover"))).status).toBe(404);
+  });
+
   it("stops working at once when revoked; a new link is a new address", async () => {
     await readyOrder();
     const t = (await deliveryLink(id))!;

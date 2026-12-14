@@ -15,6 +15,7 @@ export const COST_CENTS = {
   clip10: 42, // Kling 2.5 turbo, 10 s
   voiceLine: 2, // ElevenLabs TTS, one narrated line (~100 characters)
   music: 120, // ElevenLabs Music, a 90-second soundtrack
+  trailer: 1, // our own server making the free trailer's MP4 (about a minute of compute and storage)
 } as const;
 
 export type Pot = "free" | "studio";

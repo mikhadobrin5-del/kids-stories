@@ -8,7 +8,7 @@ import { falClient, isFalUrl } from "@/lib/ai";
 //   https://…fal.media/… — fal storage, used only when B2 is not configured
 // The browser never gets B2 credentials; it gets short-lived signed URLs for display.
 
-const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3)$/;
+const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3|wav)$/;
 // A paid order's files. Never accepted from a browser (isRef rejects them): only the server makes and reads them.
 const ORDER_KEY = /^orders\/ord_[0-9a-f]{20}\/[a-z0-9-]{1,60}\.(jpg|png|webp|mp4|mp3)$/;
 /** A fal request id, as preview jobs are named in the bucket. */
@@ -44,7 +44,7 @@ export function readPhotoRefs(body: { photoRefs?: unknown; photoRef?: unknown } 
   return refs as string[];
 }
 
-const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mp3: "audio/mpeg" };
+const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mp3: "audio/mpeg", wav: "audio/wav" };
 
 async function put(key: string, body: Uint8Array, contentType: string): Promise<string> {
   const store = b2()!;
@@ -65,6 +65,18 @@ export async function storeResult(falUrl: string, jobId: string, ext: "jpg" | "p
   const r = await fetch(falUrl);
   if (!r.ok) throw new Error(`fetch result failed: ${r.status}`);
   return put(`previews/${jobId}.${ext}`, new Uint8Array(await r.arrayBuffer()), TYPES[ext]);
+}
+
+/**
+ * Stores a preview file made on our side (task 13: the trailer's layers, its soundtrack and the finished MP4) as
+ * previews/<id>.<ext>, so it is erasable by its id like a job's result. Without B2 it goes to fal storage (30 days).
+ */
+export async function storePreviewFile(id: string, ext: "jpg" | "png" | "wav" | "mp4", body: Uint8Array): Promise<string> {
+  if (!JOB_ID.test(id)) throw new Error(`bad preview file id: ${id}`);
+  if (!b2()) {
+    return falClient().storage.upload(new Blob([body as BlobPart], { type: TYPES[ext] }), { lifecycle: { expiresIn: "30d" } });
+  }
+  return put(`previews/${id}.${ext}`, body, TYPES[ext]);
 }
 
 /** True when private storage (B2) is configured. Without it, results stay at fal (30 days, public by URL). */
