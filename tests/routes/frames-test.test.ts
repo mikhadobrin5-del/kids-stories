@@ -35,7 +35,7 @@ import { POST as scenes } from "@/app/api/preview/scenes/route";
 import { GET as report } from "@/app/api/studio/report/route";
 import { FEE_FIXED_CENTS, FEE_PERCENT, funnelId, testReport, trackSpend, trackStage, trackVisit } from "@/lib/analytics";
 import { spentToday } from "@/lib/budget";
-import { FRAMES_TEST, SHORT_SCENES, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
+import { FRAMES_TEST, SHORT_SCENES, anonKeeper, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
 import { getStory } from "@/lib/stories";
 
 const SECRET = "whsec_test_secret";
@@ -135,6 +135,23 @@ describe("groups (task 11)", () => {
     const short = ids.filter((id) => variantFor(id) === "f3").length / ids.length;
     expect(short).toBeGreaterThan(0.46);
     expect(short).toBeLessThan(0.54);
+  });
+
+  it("one session id per page, also without storage, so a visit and its preview share a group (Codex review)", () => {
+    let n = 0;
+    const make = () => anon(9000 + ++n);
+    const blocked = { getItem: () => { throw new Error("SecurityError"); }, setItem: () => { throw new Error("SecurityError"); } };
+    const page = anonKeeper(() => blocked, make);
+    expect(page()).toBe(page());
+    const full = { getItem: () => null, setItem: () => { throw new Error("QuotaExceededError"); } };
+    const page2 = anonKeeper(() => full, make);
+    expect(page2()).toBe(page2());
+    const kept = new Map<string, string>();
+    const local = { getItem: (k: string) => kept.get(k) ?? null, setItem: (k: string, v: string) => void kept.set(k, v) };
+    const first = anonKeeper(() => local, make)();
+    expect(anonKeeper(() => local, make)()).toBe(first); // the next page of the same browser
+    kept.set("tmm:anon", "<not an id>");
+    expect(anonKeeper(() => local, make)()).not.toBe("<not an id>");
   });
 
   it("the short preview paints two scenes, the full one every scene; the team can look at either", () => {

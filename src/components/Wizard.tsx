@@ -14,7 +14,7 @@ import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
 import { NAME_HINT, cleanName } from "@/lib/names";
 import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
-import { type Variant, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
+import { type Variant, anonKeeper, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -195,18 +195,11 @@ let draftForRequests = "";
 /** The draft's group in the frames test, when it counts (X-Variant, task 11). */
 let variantForRequests = "";
 
-/** The anonymous session id on this device (task 11): a random id, nothing about the family. */
-function anonId(): string {
-  try {
-    const kept = localStorage.getItem("tmm:anon");
-    if (kept) return kept;
-    const id = crypto.randomUUID();
-    localStorage.setItem("tmm:anon", id);
-    return id;
-  } catch {
-    return crypto.randomUUID(); // private mode: a session of one page
-  }
-}
+/** The anonymous session id on this device (task 11): one per page even without storage (see `anonKeeper`). */
+const anonId = anonKeeper(
+  () => localStorage,
+  () => crypto.randomUUID(),
+);
 
 /**
  * Which preview a new draft gets (task 11). The studio always sees every scene; `?frames=3|7` shows the team a

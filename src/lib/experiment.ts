@@ -53,6 +53,33 @@ export function previewSceneCount(variant: Variant | undefined, total: number): 
   return variant === "f3" ? Math.min(SHORT_SCENES, total) : total;
 }
 
+type IdStore = Pick<Storage, "getItem" | "setItem">;
+
+/**
+ * The browser's anonymous session id: a random id kept in local storage (`tmm:anon`), nothing about the family.
+ * Where storage is unavailable or refuses to save, the page keeps one id in memory, so a page's visit and its
+ * preview are always counted in the same group (Codex review, task 11).
+ */
+export function anonKeeper(storage: () => IdStore, make: () => string): () => string {
+  let id = "";
+  return () => {
+    if (id) return id;
+    try {
+      const kept = storage().getItem("tmm:anon");
+      if (kept && ANON_ID.test(kept)) return (id = kept);
+    } catch {
+      /* no storage: one id for this page */
+    }
+    id = make();
+    try {
+      storage().setItem("tmm:anon", id);
+    } catch {
+      /* private mode: a session of one page */
+    }
+    return id;
+  };
+}
+
 /** `?frames=3` / `?frames=7`: the team looks at a variant (not counted). */
 export function forcedVariant(search: string): Variant | null {
   const v = new URLSearchParams(search).get("frames");
