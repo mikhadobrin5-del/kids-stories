@@ -406,13 +406,22 @@ export async function erasePreview(refs: unknown[], jobs: unknown[] = [], draftI
 }
 
 // Preview files whose deletion storage refused: preview references ("b2:…") and job ids (their stored results).
+// Each entry counts the requests to delete it (`n`): a request that arrives while the cron is deleting it (a late
+// copy landed after the cron listed the files, and its own delete failed) bumps the count, so the cron's pass
+// doesn't remove it and the next pass deletes the late copy too (Codex review, task 11 round 2).
 const PREVIEW_ERASING = "previews:erasing";
 const PREVIEW_ERASING_MAX = 5000;
+type Pending = { item: string; n: number };
 
-async function editPreviewQueue(change: (items: string[]) => string[]): Promise<void> {
+function readPreviewQueue(raw: string | null): Pending[] {
+  const list = raw ? (JSON.parse(raw) as (string | Pending)[]) : [];
+  return list.map((x) => (typeof x === "string" ? { item: x, n: 1 } : x)); // older entries were bare strings
+}
+
+async function editPreviewQueue(change: (items: Pending[]) => Pending[]): Promise<void> {
   for (let i = 0; i < 8; i++) {
     const raw = await kv().get(PREVIEW_ERASING);
-    const items = raw ? (JSON.parse(raw) as string[]) : [];
+    const items = readPreviewQueue(raw);
     const next = change(items);
     if (JSON.stringify(next) === JSON.stringify(items)) return;
     if (await kv().cas(PREVIEW_ERASING, raw, JSON.stringify(next))) return;
@@ -421,7 +430,12 @@ async function editPreviewQueue(change: (items: string[]) => string[]): Promise<
 }
 
 async function queuePreviewErase(items: string[]): Promise<number> {
-  await editPreviewQueue((cur) => [...new Set([...items, ...cur])].slice(0, PREVIEW_ERASING_MAX));
+  const wanted = [...new Set(items)];
+  await editPreviewQueue((cur) => {
+    const held = new Map(cur.map((x) => [x.item, x.n]));
+    const fresh = wanted.map((item) => ({ item, n: (held.get(item) ?? 0) + 1 }));
+    return [...fresh, ...cur.filter((x) => !wanted.includes(x.item))].slice(0, PREVIEW_ERASING_MAX);
+  });
   return items.length;
 }
 
@@ -441,15 +455,17 @@ export async function dropPreviewJob(jobId: string): Promise<void> {
   }
 }
 
-/** Retries queued preview deletions (daily cron). Returns how many it finished. */
+/**
+ * Retries queued preview deletions (daily cron). Returns how many it finished. An entry leaves the queue only if
+ * no new request to delete it arrived during the pass.
+ */
 export async function finishPreviewErasures(): Promise<number> {
-  const raw = await kv().get(PREVIEW_ERASING);
-  const items = raw ? (JSON.parse(raw) as string[]) : [];
+  const items = readPreviewQueue(await kv().get(PREVIEW_ERASING));
   let done = 0;
-  for (const item of items.slice(0, 500)) {
+  for (const { item, n } of items.slice(0, 500)) {
     try {
       await erasePreviewItem(item);
-      await editPreviewQueue((cur) => cur.filter((x) => x !== item));
+      await editPreviewQueue((cur) => cur.filter((x) => !(x.item === item && x.n === n)));
       done++;
     } catch (e) {
       console.error(`preview erase ${item}: still failing`, e);

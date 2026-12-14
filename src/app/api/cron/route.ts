@@ -3,6 +3,7 @@ import { falProvider } from "@/lib/fal-provider";
 import { flagIfLate } from "@/lib/delivery";
 import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
+import { kv } from "@/lib/kv";
 import { PAID, getOrder, listOrderIds } from "@/lib/orders";
 import { finishPendingErasures, finishPreviewErasures, secureOrderFiles } from "@/lib/privacy";
 import { ACTIVE, advance } from "@/lib/production";
@@ -11,6 +12,12 @@ export const maxDuration = 300;
 const PAGE = 200;
 /** Leaves time to answer before Vercel stops the function. */
 const BUDGET_MS = 240_000;
+/**
+ * Where a run that hit the time budget stopped in the paid list: the next run starts there and goes round, so
+ * every order is reached in turn however long the list gets (Codex review, task 11 round 2). New orders join at
+ * the front of the list, so a saved position can only repeat a few orders, never skip one.
+ */
+const CRON_CURSOR = "cron:paid-cursor";
 
 // Daily safety net (vercel.json): moves every order in production forward and retries owed emails, in case a
 // webhook or a page visit that would have done it never came. Vercel sends "Authorization: Bearer $CRON_SECRET".
@@ -34,12 +41,18 @@ export async function GET(request: Request) {
   let advanced = 0;
   let emails = 0;
   let complete = true;
-  for (let offset = 0; ; offset += PAGE) {
-    const { ids } = await listOrderIds("paid", offset, PAGE);
-    for (const id of ids) {
+  const start = Math.max(0, Math.floor(Number(await kv().get(CRON_CURSOR).catch(() => null)) || 0));
+  let stopAt = 0; // where the next run starts
+  let pos = start;
+  let wrapped = start === 0; // from the top, there is nothing to come back for
+  scan: for (;;) {
+    const { ids } = await listOrderIds("paid", pos, PAGE);
+    for (const [k, id] of ids.entries()) {
+      if (wrapped && start > 0 && pos + k >= start) break scan; // back where this run began: every order seen
       if (Date.now() - started > BUDGET_MS) {
         complete = false;
-        break;
+        stopAt = pos + k;
+        break scan;
       }
       orders++;
       const o = await getOrder(id);
@@ -58,8 +71,16 @@ export async function GET(request: Request) {
         console.error("cron: order", id, e);
       }
     }
-    if (!complete || ids.length < PAGE) break;
+    pos += ids.length;
+    if (ids.length < PAGE) {
+      if (wrapped) break; // the end of the list, after coming round (or starting at the top)
+      wrapped = true; // the end of the list: go round to the newest orders, up to where this run began
+      pos = 0;
+    }
   }
+  await kv()
+    .set(CRON_CURSOR, String(stopAt))
+    .catch((e) => console.error("cron: cursor", e)); // without it the next run starts from the top
   if (!complete) console.error(`cron: stopped after ${orders} orders (time budget); the rest wait for the next run`);
   // Erases whose file deletion failed (paid or not): finish them.
   const erasures = await finishPendingErasures().catch((e) => {

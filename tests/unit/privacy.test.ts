@@ -5,6 +5,7 @@ import { indexOrderEmail, requestOrderLinks } from "@/lib/lookup";
 import { DRAFT, type OrderContent, getOrder, listOrderIds, markErasing, orderForDraft, requeueErase, transition, unmarkErasing, updateOrder } from "@/lib/orders";
 import {
   deliveryLink,
+  dropPreviewJob,
   eraseOrder,
   dropOrderOfDeletedPreview,
   erasePreview,
@@ -685,6 +686,26 @@ describe("deleting a preview from the preview page (task 06)", () => {
     expect((await polling).status).toBe("failed");
     expect(jobFiles()).toEqual([`previews/${JOB}.jpg`]); // still there, but queued
     expect(await finishPreviewErasures()).toBe(1); // what the daily cron runs
+    expect(jobFiles()).toEqual([]);
+    expect(await finishPreviewErasures()).toBe(0);
+  });
+
+  it("a late copy queued again while the cron deletes the job stays queued for the next pass (Codex review, task 11 round 2)", async () => {
+    vi.stubGlobal("fetch", async () => new Response(new Uint8Array([1, 2, 3])));
+    expect((await poll()).status).toBe("done"); // stored
+    bucket.hooks.failDeletes = 1;
+    await erasePreview([], [JOB]); // storage refuses: queued
+    expect(jobFiles()).toEqual([`previews/${JOB}.jpg`]);
+    // The cron lists the job's files, then, at its first delete, a late copy lands (a new version the listing
+    // didn't see) and that copy's own delete fails, so it asks for the job to be deleted again.
+    bucket.hooks.beforeDelete = async () => {
+      bucket.add(`previews/${JOB}.jpg`);
+      bucket.hooks.failDeletes = 1;
+      await dropPreviewJob(JOB);
+    };
+    expect(await finishPreviewErasures()).toBe(1);
+    expect(jobFiles()).toEqual([`previews/${JOB}.jpg`]); // the late copy is still stored…
+    expect(await finishPreviewErasures()).toBe(1); // …and still queued: the next pass deletes it
     expect(jobFiles()).toEqual([]);
     expect(await finishPreviewErasures()).toBe(0);
   });

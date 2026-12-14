@@ -95,6 +95,30 @@ describe("order desk access (tasks 05, 06)", () => {
     expect(await r.json()).toMatchObject({ orders: 450, emails: 1, complete: true });
     expect(flushOutbox).toHaveBeenCalledWith(id);
   });
+  it("a run cut short by its time budget is continued by the next one, so old orders are reached (Codex review, task 11 round 2)", async () => {
+    const { cron, orders, kv } = await load({ CRON_SECRET: "c-1" });
+    const { id } = await orders.orderForDraft("0123456789abcdef0123", content, "v1");
+    await orders.updateOrder(id, (o) => ({ ...o, status: "delivered", outbox: [{ ...orders.outboxItem("customer-paid") }] }));
+    const newer = Array.from({ length: 449 }, (_, i) => `ord_${(i + 1).toString(16).padStart(20, "0")}`);
+    await kv.kv().set("orders:paid", JSON.stringify([...newer, id]));
+    flushOutbox.mockClear();
+    let clock = Date.parse("2026-12-14T00:00:00Z");
+    const now = vi.spyOn(Date, "now").mockImplementation(() => (clock += 2000)); // a slow store: 2 s a look
+    const runs: { orders: number; complete: boolean }[] = [];
+    for (let i = 0; i < 8 && !flushOutbox.mock.calls.length; i++) {
+      runs.push(await (await cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }))).json());
+    }
+    now.mockRestore();
+    expect(runs[0].complete).toBe(false); // the first run couldn't get through 450 orders
+    expect(runs.length).toBeGreaterThan(1);
+    expect(flushOutbox).toHaveBeenCalledWith(id); // the oldest order was reached by a later run
+    expect(runs.reduce((a, r) => a + r.orders, 0)).toBeLessThanOrEqual(450 + 120); // each run picks up where the last stopped
+    // With time to spare, a run goes round: from where the last one stopped to the end, then the newest orders.
+    flushOutbox.mockClear();
+    const full = await (await cron.GET(new Request("https://site.test/api/cron", { headers: { authorization: "Bearer c-1" } }))).json();
+    expect(full).toMatchObject({ orders: 450, complete: true });
+    expect(await kv.kv().get("cron:paid-cursor")).toBe("0");
+  });
   it("the daily worker retries copying a paid order's files until it has worked (Codex review, stage 3 round 2)", async () => {
     const { cron, orders, kv } = await load({ CRON_SECRET: "c-1" });
     const { id } = await orders.orderForDraft("0123456789abcdef0123", content, "v1");
