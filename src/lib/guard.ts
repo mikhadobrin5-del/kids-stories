@@ -102,12 +102,14 @@ export async function admit(request: Request, action: keyof typeof LIMITS, pot: 
   const reservation = await reserve(pot, cents);
   if (!reservation) return { refused: Response.json({ error: OVER[pot], code: "daily_limit" }, { status: 503 }) };
   // Analytics (task 08): spend per endpoint, and per preview funnel when the browser names its draft (X-Draft).
+  // The free preview's group in the frames test (X-Variant, task 11): its first spend puts the funnel in it.
   const draft = request.headers.get("x-draft") ?? "";
-  await trackSpend(action, cents, draft, Date.now(), deploymentMode(), pot);
+  const variant = pot === "free" ? (request.headers.get("x-variant") ?? "") : "";
+  await trackSpend(action, cents, { draftId: draft, mode: deploymentMode(), pot, variant });
   const giveBack = async (c?: number) => {
     const before = reservation.released;
     await release(reservation, c);
-    await trackSpend(action, -(reservation.released - before), draft, Date.now(), deploymentMode(), pot);
+    await trackSpend(action, -(reservation.released - before), { draftId: draft, mode: deploymentMode(), pot });
   };
   return {
     refused: null,

@@ -33,6 +33,11 @@ export type Story = {
   /** The hero's costume in every scene, so clothes from the photos never leak into the movie. */
   outfit: string;
   scenes: Scene[];
+  /**
+   * The cliffhanger a short preview stops on (the frames test, task 11): asked right after the story's first two
+   * scenes and answered only by the full movie. {name} is the child's name.
+   */
+  question: string;
   titleRu?: string;
   /** The story's soundtrack: composed once from `prompt`, then pinned as `url` and reused for every child. */
   music?: { prompt: string; url?: string };
@@ -61,6 +66,7 @@ export const STORIES: Story[] = [
       // Composed 2026-12-10 (ElevenLabs Music v2.5, 90 s). Copy into our bucket once B2 is configured.
       url: "https://v3b.fal.media/files/b/0ab5d116/mhhKV9zCU2Cji0W0NQ_B2_music_generated.mp3",
     },
+    question: "Can {name} help Santa save Christmas?",
     scenes: [
       {
         key: "window",
@@ -126,6 +132,7 @@ export const STORIES: Story[] = [
         "Starts with an excited, curious countdown feeling, soars for the rocket flight in the middle, becomes tender for a little lost star, and ends warm and hopeful. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
     },
+    question: "Can {name} find the little lost star?",
     scenes: [
       {
         key: "launch",
@@ -186,6 +193,7 @@ export const STORIES: Story[] = [
       // Composed 2026-12-13 (ElevenLabs Music v2.5, 90 s).
       url: "https://v3b.fal.media/files/b/0ab63b0a/zxt57EpOzWVN6Tbv_UjtG_music_generated.mp3",
     },
+    question: "Can {name} save the coral city?",
     scenes: [
       {
         key: "beach",
@@ -243,6 +251,7 @@ export const STORIES: Story[] = [
         "Curious at the start, big and wondrous when a hidden valley appears, cosy and gentle during a rain shower, warm and heartfelt for the goodbye. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
     },
+    question: "Who is waiting for {name} in the secret valley?",
     scenes: [
       {
         key: "map",

@@ -2,6 +2,7 @@ import "server-only";
 import { createHmac } from "node:crypto";
 import type Stripe from "stripe";
 import { type Incr, type Step, kv } from "@/lib/kv";
+import { ANON_ID, FRAMES_TEST, VARIANTS, type Variant, framesTestOn, isVariant, variantFor } from "@/lib/experiment";
 import { DRAFT_ID, getOrder, orderIdForPayment } from "@/lib/orders";
 import { stripe } from "@/lib/stripe";
 
@@ -56,19 +57,31 @@ function reach(stage: Stage, draftId: string, mode: Mode, at: number, extra: Inc
 
 export const trackStage = (stage: Stage, draftId: string, mode: Mode, at = Date.now()) =>
   safe(`stage ${stage}`, async () => {
-    const steps = reach(stage, draftId, mode, at);
+    // A funnel in the frames test (task 11) also counts its first checkout toward its group.
+    const group = stage === "checkout" ? await groupOf(draftId) : null;
+    const steps = reach(stage, draftId, mode, at, group ? [exp(mode, group, "checkouts", 1)] : []);
     if (steps.length) await kv().apply(steps);
   });
 
 /**
  * Generation spend as reserved from the daily budget (negative when a reservation is given back). With the
  * preview's draft id (the browser sends it as X-Draft) it also counts toward that funnel, which reaches "preview".
+ * `variant`: the preview's group in the frames test (X-Variant, task 11); the funnel's first spend puts it in that
+ * group for good. A funnel in the test counts every later spend toward its group, whatever a request says.
+ * `orderOf`: production spend of the order made from this draft, counted toward the test group only.
  */
-export function trackSpend(kind: string, cents: number, draftId = "", at = Date.now(), mode = deploymentMode(), pot?: "free" | "studio"): Promise<void> {
+export function trackSpend(
+  kind: string,
+  cents: number,
+  opts: { draftId?: string; at?: number; mode?: Mode; pot?: "free" | "studio"; variant?: string; orderOf?: string } = {},
+): Promise<void> {
   return safe(`spend ${kind}`, async () => {
     if (!cents) return;
+    const { draftId = "", at = Date.now(), mode = deploymentMode(), pot } = opts;
     const linked = DRAFT_ID.test(draftId);
     await kv().apply([
+      // Put the funnel in its group before its spend is counted, so the first spend counts too.
+      ...(linked && cents > 0 && isVariant(opts.variant) && framesTestOn() ? [joinTest(draftId, opts.variant, mode)] : []),
       {
         incr: [
           stat(mode, dayOf(at), `cost:${kind}`, cents),
@@ -78,8 +91,103 @@ export function trackSpend(kind: string, cents: number, draftId = "", at = Date.
         ],
       },
       ...(cents > 0 ? reach("preview", draftId, mode, at) : []),
+      ...(linked ? inGroup(draftId, (v) => [exp(mode, v, "preview_cents", cents)]) : []),
+      ...(DRAFT_ID.test(opts.orderOf ?? "") ? inGroup(opts.orderOf!, (v) => [exp(mode, v, "production_cents", cents)]) : []),
     ]);
   });
+}
+
+// ——— The frames test (task 11) ———
+// Lifetime counters per group (`exp:<mode>:frames-v1:<group>:<metric>`), never per person. A preview funnel's group
+// is written once, under the funnel's keyed hash, by its first paid preview request; payments, refunds and
+// production spend of the order made from it count toward that group. Visitors are anonymous browser sessions that
+// opened a story's form while the test was on, each counted once (under a keyed hash of its random id).
+
+const EXP_TTL = 400 * 24 * 3600;
+const GROUP = (draftId: string) => `funnel:${funnelId(draftId)}:variant`;
+const exp = (mode: Mode, v: Variant, metric: string, by: number): Incr => ({ key: `exp:${mode}:${FRAMES_TEST}:${v}:${metric}`, by, ttlSeconds: EXP_TTL });
+
+function joinTest(draftId: string, v: Variant, mode: Mode): Step {
+  return { once: { key: GROUP(draftId), value: v, ttlSeconds: FUNNEL_TTL }, incr: [exp(mode, v, "previews", 1)] };
+}
+
+/** Steps that count toward the funnel's group, whichever it is (none when the funnel isn't in the test). */
+function inGroup(draftId: string, incr: (v: Variant) => Incr[]): Step[] {
+  return VARIANTS.map((v) => ({ when: { key: GROUP(draftId), value: v }, incr: incr(v) }));
+}
+
+/** The group a preview funnel is in, if any. */
+export async function groupOf(draftId: string): Promise<Variant | null> {
+  if (!DRAFT_ID.test(draftId)) return null;
+  const v = await kv().get(GROUP(draftId));
+  return isVariant(v) ? v : null;
+}
+
+/** A browser session opened a story's form while the test runs: counted once, in its own group. */
+export function trackVisit(anonId: string, mode = deploymentMode()): Promise<void> {
+  return safe("visit", async () => {
+    if (!framesTestOn() || !ANON_ID.test(anonId)) return;
+    const v = variantFor(anonId);
+    const seen = createHmac("sha256", process.env.ANALYTICS_SALT || "tmm-funnel").update(`${FRAMES_TEST}:${anonId.toLowerCase()}`).digest("base64url").slice(0, 16);
+    await kv().apply([{ once: { key: `exp:seen:${mode}:${FRAMES_TEST}:${seen}`, value: "1", ttlSeconds: EXP_TTL }, incr: [exp(mode, v, "visitors", 1)] }]);
+  });
+}
+
+/**
+ * Estimated card fees for the contribution: the audit's conservative 5.7% + $0.30 per payment (Stripe's published
+ * 2.9% + 30¢, plus international cards and currency conversion). Replace with the payout statement's real fees.
+ */
+export const FEE_PERCENT = 5.7;
+export const FEE_FIXED_CENTS = 30;
+
+export type GroupNumbers = {
+  visitors: number;
+  previews: number;
+  checkouts: number;
+  orders: number;
+  payments: number;
+  paidCents: number;
+  refunds: number;
+  refundedCents: number;
+  previewCents: number;
+  productionCents: number;
+  feeCents: number;
+  /** Paid − refunded − fees − preview spend − production spend. */
+  contributionCents: number;
+  /** Contribution per 100 visitors (null without visitors). */
+  per100Cents: number | null;
+};
+
+export type TestReport = { test: string; on: boolean; mode: Mode; groups: Record<Variant, GroupNumbers> };
+
+const GROUP_METRICS = ["visitors", "previews", "checkouts", "orders", "payments", "paid_cents", "refunds", "refunded_cents", "preview_cents", "production_cents"] as const;
+
+/** The test so far, per group (lifetime, one mode). */
+export async function testReport(mode: Mode): Promise<TestReport> {
+  const one = async (v: Variant): Promise<GroupNumbers> => {
+    const n = Object.fromEntries(
+      await Promise.all(GROUP_METRICS.map(async (m) => [m, Number(await kv().get(`exp:${mode}:${FRAMES_TEST}:${v}:${m}`)) || 0] as const)),
+    ) as Record<(typeof GROUP_METRICS)[number], number>;
+    const feeCents = Math.round((n.paid_cents * FEE_PERCENT) / 100) + n.payments * FEE_FIXED_CENTS;
+    const contributionCents = n.paid_cents - n.refunded_cents - feeCents - n.preview_cents - n.production_cents;
+    return {
+      visitors: n.visitors,
+      previews: n.previews,
+      checkouts: n.checkouts,
+      orders: n.orders,
+      payments: n.payments,
+      paidCents: n.paid_cents,
+      refunds: n.refunds,
+      refundedCents: n.refunded_cents,
+      previewCents: n.preview_cents,
+      productionCents: n.production_cents,
+      feeCents,
+      contributionCents,
+      per100Cents: n.visitors ? Math.round((contributionCents * 100) / n.visitors) : null,
+    };
+  };
+  const [f3, f7] = await Promise.all(VARIANTS.map(one));
+  return { test: FRAMES_TEST, on: framesTestOn(), mode, groups: { f3, f7 } };
 }
 
 // ——— Photo uploads by device (task 10) ———
@@ -134,9 +242,19 @@ export function trackUpload(event: UploadEvent, draftId: string, device: Device,
 export async function trackPayment(p: { session: string; draftId: string; amountCents: number; currency: string; at: number; mode: Mode }): Promise<void> {
   const day = dayOf(p.at);
   const spent = DRAFT_ID.test(p.draftId) ? Number(await kv().get(`funnel:${funnelId(p.draftId)}:cents`)) || 0 : 0;
+  // The frames test (task 11): every payment of a funnel in the test counts toward its group (the money, and the
+  // card fee estimate), its first payment as one order. USD only: the contribution is in dollars.
+  const group = p.currency === "usd" ? await groupOf(p.draftId) : null;
   await kv().apply([
-    { once: { key: `counted:paid:${p.session}`, value: "1", ttlSeconds: TTL }, incr: [stat(p.mode, day, `paid:${p.currency}:cents`, p.amountCents), stat(p.mode, day, `paid:${p.currency}:count`, 1)] },
-    ...reach("paid", p.draftId, p.mode, p.at, [stat(p.mode, day, "paid_funnel_cost_cents", spent)]),
+    {
+      once: { key: `counted:paid:${p.session}`, value: "1", ttlSeconds: TTL },
+      incr: [
+        stat(p.mode, day, `paid:${p.currency}:cents`, p.amountCents),
+        stat(p.mode, day, `paid:${p.currency}:count`, 1),
+        ...(group ? [exp(p.mode, group, "paid_cents", p.amountCents), exp(p.mode, group, "payments", 1)] : []),
+      ],
+    },
+    ...reach("paid", p.draftId, p.mode, p.at, [stat(p.mode, day, "paid_funnel_cost_cents", spent), ...(group ? [exp(p.mode, group, "orders", 1)] : [])]),
   ]);
 }
 
@@ -163,8 +281,16 @@ const REFUND_MARK = (id: string) => `counted:refund:${id}`;
 export async function trackRefund(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode; draftId?: string; full?: boolean }): Promise<void> {
   const day = dayOf(r.at);
   const counted = { key: REFUND_MARK(r.id), value: "1" };
+  const group = r.currency === "usd" ? await groupOf(r.draftId ?? "") : null; // the frames test (task 11)
   await kv().apply([
-    { once: { ...counted, ttlSeconds: TTL }, incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, 1)] },
+    {
+      once: { ...counted, ttlSeconds: TTL },
+      incr: [
+        stat(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents),
+        stat(r.mode, day, `refunded:${r.currency}:count`, 1),
+        ...(group ? [exp(r.mode, group, "refunded_cents", r.amountCents), exp(r.mode, group, "refunds", 1)] : []),
+      ],
+    },
     // The funnel reaches "refunded" only with a refund that counts.
     ...(r.full && r.draftId ? reach("refunded", r.draftId, r.mode, r.at).map((st) => ({ ...st, when: counted })) : []),
   ]);
@@ -175,13 +301,18 @@ export async function trackRefund(r: { id: string; amountCents: number; currency
  * longer reports it as refunded. If not (yet), the failure is recorded first, in the same atomic step, so a success
  * handled after it is never counted (Codex review, stage 4). Throws like trackPayment.
  */
-export async function trackRefundFailed(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode }): Promise<void> {
+export async function trackRefundFailed(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode; draftId?: string }): Promise<void> {
   const day = dayOf(r.at);
+  const group = r.currency === "usd" ? await groupOf(r.draftId ?? "") : null; // the frames test (task 11)
   await kv().apply([
     {
       when: { key: REFUND_MARK(r.id), value: "1" },
       once: { key: `counted:refund-failed:${r.id}`, value: "1", ttlSeconds: TTL },
-      incr: [stat(r.mode, day, `refunded:${r.currency}:cents`, -r.amountCents), stat(r.mode, day, `refunded:${r.currency}:count`, -1)],
+      incr: [
+        stat(r.mode, day, `refunded:${r.currency}:cents`, -r.amountCents),
+        stat(r.mode, day, `refunded:${r.currency}:count`, -1),
+        ...(group ? [exp(r.mode, group, "refunded_cents", -r.amountCents), exp(r.mode, group, "refunds", -1)] : []),
+      ],
     },
     { once: { key: REFUND_MARK(r.id), value: "failed", ttlSeconds: TTL }, incr: [] },
   ]);

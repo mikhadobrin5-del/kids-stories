@@ -510,7 +510,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       did.push(`${kind} ${shot}: over the cost cap, waiting for a person`);
       continue;
     }
-    await trackSpend("production", cents, "", now);
+    await trackSpend("production", cents, { at: now, orderOf: fresh.draftId });
     const claim = find(claimed.order.production, kind, shot)?.claim ?? "";
     let requestId: string;
     try {
@@ -527,7 +527,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId: "", cents: refused ? 0 : cents, outcome: refused ? "not_submitted" : "failed", error: message });
         return true;
       });
-      if (refused) await trackSpend("production", -cents, "", now);
+      if (refused) await trackSpend("production", -cents, { at: now, orderOf: fresh.draftId });
       did.push(`${kind} ${shot}: submit failed (${message})`);
       continue;
     }

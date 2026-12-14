@@ -8,7 +8,7 @@ export const metadata: Metadata = { title: "Privacy Policy" };
 export default function Privacy() {
   const mail = <SupportEmail />;
   return (
-    <LegalPage title="Privacy Policy" updated="December 13, 2026">
+    <LegalPage title="Privacy Policy" updated="December 14, 2026">
       <p>
         {BRAND} (the &ldquo;Service&rdquo;) is operated by {COMPANY} (&ldquo;we&rdquo;, &ldquo;us&rdquo;). We make
         personalized animated movies in which a child is the hero. Because that involves a child&apos;s photo, we
@@ -45,7 +45,9 @@ export default function Privacy() {
       <p>
         Basic technical data needed to run and secure the Service, such as IP address, browser type and request logs.
         Your browser also keeps your in-progress preview on your own device (local storage) so you can pick up where
-        you left off. We don&apos;t use advertising cookies.
+        you left off. When we compare two versions of the preview, it also keeps a random number there, so you see the
+        same version each time; we count anonymously how each version does, never with your name, email or photos.
+        We don&apos;t use advertising cookies.
       </p>
 
       <h2>How we use information</h2>

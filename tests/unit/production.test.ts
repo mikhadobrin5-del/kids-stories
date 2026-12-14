@@ -396,3 +396,20 @@ describe("master assembly and checks", () => {
     for (const want of ["H.264", "no audio", "length"]) expect(notes).toContain(want);
   });
 });
+
+describe("the frames test (task 11)", () => {
+  it("production spend of an order counts toward its preview's test group, not toward the preview's own spend", async () => {
+    const { testReport, trackSpend, funnelId } = await import("@/lib/analytics");
+    vi.stubEnv("NEXT_PUBLIC_FRAMES_TEST", "on");
+    await trackSpend("scenes", 8, { draftId: "0123456789abcdef0123", variant: "f3" }); // the preview joined f3
+    const f = fake();
+    await startProduction(orderId);
+    await advance(orderId, f.provider);
+    const spent = (await prod()).costCents;
+    expect(spent).toBeGreaterThan(0);
+    const t = await testReport("test");
+    expect(t.groups.f3).toMatchObject({ previews: 1, previewCents: 8, productionCents: spent });
+    expect(t.groups.f7.productionCents).toBe(0);
+    expect(Number(await kv().get(`funnel:${funnelId("0123456789abcdef0123")}:cents`))).toBe(8); // the preview's own spend
+  });
+});

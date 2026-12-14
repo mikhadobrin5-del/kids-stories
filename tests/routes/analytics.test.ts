@@ -105,7 +105,7 @@ describe("anonymous analytics (task 08)", () => {
     const ticket = await admit(req, "scenes", "free", 24);
     if (ticket.refused) throw new Error("refused");
     await ticket.giveBack(8); // two of six scenes never reached fal
-    await trackSpend("avatar", 4, DRAFT);
+    await trackSpend("avatar", 4, { draftId: DRAFT });
     const r = await dayReport(new Date().toISOString().slice(0, 10), "test");
     expect(r.costCents).toMatchObject({ scenes: 16, avatar: 4 });
     expect(r.totalCostCents).toBe(20);
@@ -113,7 +113,7 @@ describe("anonymous analytics (task 08)", () => {
   });
 
   it("counts a payment once per paying session, links the preview spend to it, keeps test and live apart", async () => {
-    await trackSpend("scenes", 24, DRAFT, T);
+    await trackSpend("scenes", 24, { draftId: DRAFT, at: T });
     await signed("checkout.session.completed", session());
     await signed("checkout.session.completed", session()); // Stripe retries: not counted again
     let r = await dayReport(DAY, "test");
@@ -160,7 +160,7 @@ describe("anonymous analytics (task 08)", () => {
   });
 
   it("stores nothing that identifies a child or a parent", async () => {
-    await trackSpend("scenes", 24, DRAFT, T);
+    await trackSpend("scenes", 24, { draftId: DRAFT, at: T });
     await signed("checkout.session.completed", session());
     await signed("refund.created", refund());
     const entries = [...(store as unknown as { data: Map<string, { value: string }> }).data.entries()].filter(([k]) => /^(stats|funnel|counted):/.test(k));

@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { VARIANTS, VARIANT_LABEL, type Variant } from "@/lib/experiment";
 import { VOICES } from "@/lib/voices";
 
 // The team's order desk: every order, and for one order its files, the production queue, costs and actions.
@@ -464,17 +465,74 @@ function UploadNumbers({ u }: { u: NonNullable<DayNumbers["uploads"]> }) {
   );
 }
 
+type GroupNumbers = {
+  visitors: number;
+  previews: number;
+  checkouts: number;
+  orders: number;
+  payments: number;
+  paidCents: number;
+  refunds: number;
+  refundedCents: number;
+  previewCents: number;
+  productionCents: number;
+  feeCents: number;
+  contributionCents: number;
+  per100Cents: number | null;
+};
+type TestNumbers = { test: string; on: boolean; mode: string; groups: Record<Variant, GroupNumbers> };
+
+/** Decide only with enough paid orders in each group, after the refund window. */
+const ENOUGH_ORDERS = 30;
+
+/**
+ * Task 11: the frames test so far (lifetime, anonymous). The group with the larger contribution per 100 visitors,
+ * after refunds, card fees and AI spend, wins.
+ */
+function TestNumbersView({ t }: { t: TestNumbers }) {
+  const pct = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : "—");
+  const per100 = (g: GroupNumbers) => (g.per100Cents === null ? "—" : usd(g.per100Cents));
+  const ready = VARIANTS.every((v) => t.groups[v].orders >= ENOUGH_ORDERS);
+  const [a, b] = VARIANTS.map((v) => t.groups[v].per100Cents ?? 0);
+  return (
+    <div className="mt-3 space-y-1 rounded-2xl bg-orange-50 p-3" data-testid="frames-test">
+      <p className="font-bold">
+        Frames test ({t.test}, {t.mode}): {t.on ? "running" : "off (NEXT_PUBLIC_FRAMES_TEST=on starts it)"}
+      </p>
+      {VARIANTS.map((v) => {
+        const g = t.groups[v];
+        return (
+          <p key={v}>
+            <strong>{VARIANT_LABEL[v]}</strong>: {g.visitors} visitors · {g.previews} previews ({pct(g.previews, g.visitors)}) · {g.checkouts} checkouts ·{" "}
+            {g.orders} orders ({pct(g.orders, g.visitors)}) · paid {usd(g.paidCents)} · refunded {usd(g.refundedCents)} ({g.refunds}) · fees ~{usd(g.feeCents)} ·
+            previews {usd(g.previewCents)} · production {usd(g.productionCents)} · contribution {usd(g.contributionCents)} ·{" "}
+            <strong>{per100(g)} per 100 visitors</strong>
+          </p>
+        );
+      })}
+      <p className="text-muted">
+        {ready
+          ? `Ahead: ${a === b ? "neither" : VARIANT_LABEL[a > b ? VARIANTS[0] : VARIANTS[1]]}. Decide once the last orders are past the refund window.`
+          : `Too early to pick: wait for ${ENOUGH_ORDERS} paid orders in each group and for their refund window to pass.`}{" "}
+        Fees are an estimate (5.7% + $0.30 per payment).
+      </p>
+    </div>
+  );
+}
+
 /** Task 08: one day's anonymous funnel, AI spend, payments and refunds, and the check against Stripe. */
 function Numbers() {
   const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10));
   const [mode, setMode] = useState<"test" | "live">("test");
-  const [data, setData] = useState<{ report: DayNumbers; reconciliation?: Reconciliation } | null>(null);
+  const [data, setData] = useState<{ report: DayNumbers; experiment?: TestNumbers; reconciliation?: Reconciliation } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const fetchDay = useCallback(
     async (withStripe: boolean) => {
       setBusy(true);
-      const r = await load<{ report: DayNumbers; reconciliation?: Reconciliation }>(`/api/studio/report?day=${day}&mode=${mode}${withStripe ? "&reconcile=1" : ""}`);
+      const r = await load<{ report: DayNumbers; experiment?: TestNumbers; reconciliation?: Reconciliation }>(
+        `/api/studio/report?day=${day}&mode=${mode}${withStripe ? "&reconcile=1" : ""}`,
+      );
       setData(r.data);
       setError(r.error);
       setBusy(false);
@@ -516,6 +574,7 @@ function Numbers() {
           ))}
         </div>
       )}
+      {data?.experiment && <TestNumbersView t={data.experiment} />}
       {data?.reconciliation && (
         <div className="mt-3 space-y-1">
           <p className={data.reconciliation.match ? "font-bold text-emerald-700" : "font-bold text-red-700"}>

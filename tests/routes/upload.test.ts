@@ -81,8 +81,8 @@ describe("photo upload (task 10)", () => {
   it("the cost of one accepted photo is the free previews' spend over the photos stored", async () => {
     for (const d of ["0123456789abcdef0001", "0123456789abcdef0002"]) await send(new Uint8Array(readFileSync("tests/fixtures/exif.jpg")), "image/jpeg", IPHONE, d);
     await send(new Uint8Array(readFileSync("tests/fixtures/meta.png")), "image/png", IPHONE, "0123456789abcdef0002"); // a second photo
-    await trackSpend("scenes", 24, "0123456789abcdef0001", Date.now(), "test", "free");
-    await trackSpend("film", 42, "", Date.now(), "test", "studio"); // the team's tools don't count
+    await trackSpend("scenes", 24, { draftId: "0123456789abcdef0001", mode: "test", pot: "free" });
+    await trackSpend("film", 42, { mode: "test", pot: "studio" }); // the team's tools don't count
     const u = (await dayReport(today(), "test")).uploads;
     expect(u.devices.ios.ok).toBe(2); // once per preview
     expect(u.photosOk).toBe(3);

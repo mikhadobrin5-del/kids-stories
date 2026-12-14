@@ -17,6 +17,13 @@ describe("story templates", () => {
       expect(s.scenes.filter((sc) => sc.caption.includes("{name}")).length).toBeGreaterThanOrEqual(s.scenes.length - 2);
     }
   });
+  it("each stops on a question after its first two scenes, for the short preview (task 11)", () => {
+    for (const s of STORIES) {
+      expect(s.question).toContain("{name}");
+      expect(s.question.trim().endsWith("?")).toBe(true);
+      expect(personalize(s.question, "Zorbalina").length).toBeLessThanOrEqual(60); // two lines on the trailer's end card
+    }
+  });
   it("find stories by slug and personalize lines", () => {
     expect(getStory("dino-valley")?.title).toBeTruthy();
     expect(getStory("nope")).toBeUndefined();

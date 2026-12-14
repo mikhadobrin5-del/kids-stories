@@ -144,7 +144,7 @@ export async function recordRefund(orderId: string, r: RefundView): Promise<Orde
   // movieForToken already refuses a refunded order; this also retires the link itself.
   if (res?.changed && res.order.status === "refunded") await revokeDeliveryLink(orderId).catch((e) => console.error(`order ${orderId}: revoke`, e));
   const recorded = res?.order.refunds?.find((x) => x.id === r.id)?.status;
-  const analytics = res ? { id: r.id, amountCents: r.amount, currency: r.currency, at: (r.created ?? Date.now() / 1000) * 1000, mode: ((r.livemode ?? res.order.stripe.livemode ?? liveMode()) ? "live" : "test") as "live" | "test" } : null;
+  const analytics = res ? { id: r.id, amountCents: r.amount, currency: r.currency, at: (r.created ?? Date.now() / 1000) * 1000, mode: ((r.livemode ?? res.order.stripe.livemode ?? liveMode()) ? "live" : "test") as "live" | "test", draftId: res.order.draftId } : null;
   // A success that later failed leaves the day's totals, as it leaves Stripe's (counted once, like the success).
   if (analytics && (recorded === "failed" || recorded === "canceled")) await trackRefundFailed(analytics);
   // Counted once by its own marker, so a retried event (after a store failure here) still gets counted.

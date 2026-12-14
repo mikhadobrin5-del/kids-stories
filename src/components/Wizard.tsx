@@ -14,6 +14,7 @@ import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
 import { NAME_HINT, cleanName } from "@/lib/names";
 import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
+import { type Variant, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -85,6 +86,11 @@ type Draft = {
   jobs: string[];
   /** Paid requests whose answer hasn't arrived yet, by action: a retry sends the same key (Q03, see `keyed`). */
   pending?: Record<string, { key: string; sig: string }>;
+  /**
+   * The frames test (task 11): which preview this draft shows (f3: portrait + 2 scenes and a question; f7: every
+   * scene), and whether it counts in the test. Set when the preview is created; absent = f7, not counted.
+   */
+  frames?: { variant: Variant; counted: boolean };
   error: string;
   savedAt: number;
 };
@@ -122,6 +128,17 @@ const blank = (): Draft => ({
   error: "",
   savedAt: 0,
 });
+
+/**
+ * A copy of the scenes with scene `i` set. A short preview (task 11) holds only its first scenes: one past its end
+ * (the studio repainting it) fills the gap with "not painted", which the full movie paints.
+ */
+function setScene(scenes: SceneState[], i: number, value: SceneState): SceneState[] {
+  const next = [...scenes];
+  while (next.length <= i) next.push(false);
+  next[i] = value;
+  return next;
+}
 
 /** A copy of `shots` with shot `i` replaced (holes filled in, so it survives JSON). */
 function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
@@ -175,10 +192,56 @@ function sameAs(preview: { current: number }): () => boolean {
 
 /** The draft this page works on: sent as X-Draft so the server can count a preview's spend anonymously (task 08). */
 let draftForRequests = "";
+/** The draft's group in the frames test, when it counts (X-Variant, task 11). */
+let variantForRequests = "";
+
+/** The anonymous session id on this device (task 11): a random id, nothing about the family. */
+function anonId(): string {
+  try {
+    const kept = localStorage.getItem("tmm:anon");
+    if (kept) return kept;
+    const id = crypto.randomUUID();
+    localStorage.setItem("tmm:anon", id);
+    return id;
+  } catch {
+    return crypto.randomUUID(); // private mode: a session of one page
+  }
+}
+
+/**
+ * Which preview a new draft gets (task 11). The studio always sees every scene; `?frames=3|7` shows the team a
+ * variant without counting it; otherwise, while the test runs, the session's own stable group (counted once).
+ */
+function framesFor(search: string): Draft["frames"] {
+  if (new URLSearchParams(search).has("studio")) return { variant: "f7", counted: false };
+  const forced = forcedVariant(search);
+  if (forced) return { variant: forced, counted: false };
+  if (!framesTestOn()) return undefined;
+  const anon = anonId();
+  return { variant: variantFor(anon), counted: true };
+}
+
+/** A session that opens a story's form while the test runs: counted once per session, in its group (task 11). */
+function visitEvent() {
+  const anon = anonId();
+  try {
+    if (sessionStorage.getItem("tmm:visit") === anon) return; // already sent from this tab (the server counts once anyway)
+    sessionStorage.setItem("tmm:visit", anon);
+  } catch {
+    /* private mode: send it; the server counts a session once */
+  }
+  void fetch("/api/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event: "visit", anon }),
+    keepalive: true,
+  }).catch(() => undefined);
+}
 
 async function postJson<T>(url: string, body: unknown, requestKey = ""): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  if (variantForRequests) headers["X-Variant"] = variantForRequests;
   if (requestKey) headers["X-Request-Key"] = requestKey;
   const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
@@ -265,6 +328,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       // A draft gets its id the first time it is saved, so every tab that later opens it shares one order.
       if (!next.id) next.id = crypto.randomUUID();
       draftForRequests = next.id;
+      variantForRequests = next.frames?.counted ? next.frames.variant : "";
       const polled = polledJobs(next.id); // only this draft's
       if (polled.length) next.jobs = [...new Set([...(next.jobs ?? []), ...polled])].slice(-100);
       dRef.current = next;
@@ -343,10 +407,12 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         }
       }
 
-      // 3. The five story scenes, painted in parallel.
+      // 3. The story's scenes, painted in parallel: all of them, or only the first two in the frames test's short
+      // preview (task 11; the rest are painted for the full movie). Jobs and scenes are by position in the story.
       let jobs = dRef.current.sceneJobs;
       if (!jobs.length) {
         const c = dRef.current;
+        const shown = previewSceneCount(c.frames?.variant, story.scenes.length);
         update({ phase: "working", stage: "scenes", stageAt: nowMs() });
         const r = await keyed("scenes")<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
           avatarRef: c.avatar!.ref,
@@ -354,6 +420,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           story: story.slug,
           look: c.look,
           age: c.age,
+          ...(shown < story.scenes.length ? { only: story.scenes.slice(0, shown).map((sc) => sc.key) } : {}),
         });
         if (!alive()) return;
         jobs = r.jobs.map((j) => j.requestId);
@@ -435,6 +502,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     if (saved) {
       dRef.current = saved;
       draftForRequests = saved.id;
+      variantForRequests = saved.frames?.counted ? saved.frames.variant : "";
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time restore from localStorage after hydration
       setD(saved);
       if (saved.phase === "working" || (saved.phase === "reveal" && saved.scenes.some((s) => s === null))) void pipeline();
@@ -451,6 +519,8 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     }
     // The studio tools (animating the whole movie) are for the team: /create/<story>?studio=1
     if (new URLSearchParams(window.location.search).has("studio")) setStudio(true);
+    // The frames test (task 11): this session opened a story's form.
+    else if (framesTestOn() && !forcedVariant(window.location.search)) visitEvent();
     setLoaded(true);
     return () => {
       run.current = -1; // stop polling when leaving the page
@@ -511,8 +581,10 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     if (s === 2 && !d.consent) return setFormError("Please confirm you have permission to use these photos.");
     if (s === 3) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) return setFormError("Please enter a valid email address.");
+      const frames = framesFor(window.location.search);
       update((c) => ({
         phase: "working",
+        frames,
         stage: c.photoRefs.length ? "avatar" : "upload",
         stageAt: Date.now(),
         error: "",
@@ -726,7 +798,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     const c = dRef.current;
     if (!c.avatar) return;
     const mine = sameAs(preview);
-    update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? null : v)), shots: setShot(cur.shots, i, { state: "idle" }) }));
+    update((cur) => ({ scenes: setScene(cur.scenes, i, null), shots: setShot(cur.shots, i, { state: "idle" }) }));
     try {
       const r = await keyed(`repaint:${i}`)<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
         avatarRef: c.avatar.ref,
@@ -745,7 +817,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
       update((cur) =>
         cur.sceneJobs[i] === job
           ? {
-              scenes: cur.scenes.map((v, j) => (j === i ? asset : v)),
+              scenes: setScene(cur.scenes, i, asset),
               faces: story.scenes.map((_, j) => (j === i ? (face?.score ?? null) : (cur.faces[j] ?? null))),
             }
           : {},
@@ -753,7 +825,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     } catch (e) {
       if (!mine()) return;
       onError(e instanceof Error ? e.message : "The studio is busy.");
-      update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? false : v)) }));
+      update((cur) => ({ scenes: setScene(cur.scenes, i, false) }));
     }
   }
 
@@ -1011,6 +1083,9 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     const shotsBusy = d.shots.some((x) => x.state === "working");
     const showStudio = studio || d.shots.some((x) => x.state !== "idle");
     const shotsFailed = d.shots.filter((x) => x.state === "failed");
+    // The frames test's short preview (task 11): the first scenes, then the story stops on a question.
+    const shown = studio ? story.scenes.length : previewSceneCount(d.frames?.variant, story.scenes.length);
+    const hidden = story.scenes.length - shown;
     return (
       <div className="mt-6 space-y-6 pb-24 sm:pb-0">
         {notice && <p className="animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
@@ -1051,7 +1126,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         <section>
           <h3 className="font-display text-2xl font-bold">Scenes from {childName}&apos;s movie</h3>
           <div className="mt-4 space-y-5">
-            {story.scenes.map((scene, i) => {
+            {story.scenes.slice(0, shown).map((scene, i) => {
               const s = d.scenes[i];
               return (
                 <figure key={scene.key} className="card animate-rise overflow-hidden" style={{ animationDelay: `${i * 70}ms` }}>
@@ -1059,7 +1134,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
                     {s ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={s.url} alt={`Scene ${i + 1} starring ${childName}`} className="h-full w-full animate-pop object-cover" />
-                    ) : s === false ? (
+                    ) : s === false || s === undefined ? (
                       <div className="grid h-full place-items-center p-4 text-center font-bold text-muted">
                         🎨 This scene will be painted for the full movie
                       </div>
@@ -1083,6 +1158,34 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
                 </figure>
               );
             })}
+            {hidden > 0 && (
+              <figure
+                data-testid="cliffhanger"
+                className={`card relative animate-rise overflow-hidden bg-gradient-to-br ${story.theme} p-6 text-center text-white sm:p-8`}
+                style={{ animationDelay: `${shown * 70}ms` }}
+              >
+                <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">To be continued…</p>
+                <h4 className="mt-2 font-display text-2xl leading-tight font-bold sm:text-3xl">{personalize(story.question, childName)}</h4>
+                <div className="mt-5 flex justify-center gap-2" aria-hidden>
+                  {story.scenes.slice(shown).map((scene, j) => (
+                    <div
+                      key={scene.key}
+                      className="flex aspect-[3/4] w-16 flex-col items-center justify-center gap-1 rounded-2xl bg-white/15 ring-1 ring-white/30 backdrop-blur sm:w-20"
+                    >
+                      <span className="text-xl">🔒</span>
+                      <span className="text-xs font-bold text-white/85">Scene {shown + j + 1}</span>
+                    </div>
+                  ))}
+                </div>
+                <figcaption className="mx-auto mt-5 max-w-md text-white/90">
+                  The answer is in {childName}&apos;s full movie: {hidden} more {hidden === 1 ? "scene" : "scenes"}, painted just for{" "}
+                  {childName}, with the narrator saying {childName}&apos;s name.
+                </figcaption>
+                <a href="#order" className="btn mt-5 bg-white text-base text-foreground shadow-lg hover:bg-white/90 sm:text-lg">
+                  Find out in the full movie
+                </a>
+              </figure>
+            )}
           </div>
         </section>
 
@@ -1468,6 +1571,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
             avatarUrl={d.avatar?.url}
             frames={frames}
             film={show === "film"}
+            question={show === "trailer" && hidden > 0 ? personalize(story.question, childName) : undefined}
             music={story.music?.url || d.music || undefined}
             lang={narration?.lang ?? "en"}
             onClose={() => setShow("")}

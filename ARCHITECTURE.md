@@ -42,7 +42,7 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | Path | Does | Budget pot · reserved | Limit (per IP per hour) |
 | --- | --- | --- | --- |
 | `/api/upload` | Stores one photo (the browser already cropped, turned and re-encoded it: ≤1600 px JPEG). Checks the type by its bytes and strips EXIF/XMP/comments (`src/lib/image-meta.ts`); counts accepted and refused photos per device | — | upload 20 |
-| `/api/events` | The photo step's anonymous events from the browser: `started`, `rejected` (reason `heic`/`unreadable`), `heic` (converted). Nothing else is accepted | — | events 120 |
+| `/api/events` | Anonymous events from the browser: the photo step's `started`, `rejected` (reason `heic`/`unreadable`), `heic` (converted); `visit` (the frames test, task 11: a session opened a story's form; its random id is only hashed). Nothing else is accepted | — | events 120 |
 | `/api/preview/avatar` | Submits the hero portrait job; `count` 2–4 variants is a studio tool | free 4¢ · studio 4¢ × count | avatar 10 / portraits 6 |
 | `/api/preview/scenes` | Submits all story scenes, one scene (`only`) or the poster (`poster`, studio) | free 4¢ × scenes · studio 4¢ | scenes 10 / repaint 30 |
 | `/api/preview/check` | Face check of a painted scene against the photos (vision LLM, 0–10) | free 1¢ | check 80 |
@@ -114,6 +114,14 @@ photos ──upload──▶ refs ──avatar──▶ hero portrait ──scen
    `MediaRecorder` in real time ("Save as video").
 
 The draft key is `tmm:draft:<story slug>` (version 3), kept 7 days. Up to 3 full generations per draft.
+
+- **The frames test (task 11, `src/lib/experiment.ts`)**: with `NEXT_PUBLIC_FRAMES_TEST=on` (build-time), each
+  browser session gets a stable group from an FNV hash of a random id kept on the device (`tmm:anon`): **f3** paints
+  the portrait and the story's first two scenes only (`only` = their keys; counted as one preview, not a repaint) and
+  stops on the story's `question` (reveal card with locked scenes, and the trailer's end card); **f7** paints every
+  scene, as before. The group is set on the draft (`frames`) when a preview is created and sent as `X-Variant` with
+  its paid requests. Checkout sends one entry per scene as always (`""` for the unpainted ones), so production paints
+  the rest. Off, nobody is in the test (f7). The studio is always f7; `?frames=3|7` shows a variant uncounted.
 
 - **Lost answers (Q03, `src/lib/replay.ts`)**: every paid preview request (portrait, scenes, repaint, clip, shot,
   portraits, narration) carries `X-Request-Key`. The key is saved in the draft before the request goes out and
@@ -315,6 +323,16 @@ Stripe ──POST /api/stripe/webhook (signed)──▶ checks ──▶ atomic 
   Each count and its marker are written in one atomic step (`kv().apply`, one Redis script), so a marker never exists
   without its counters. Counting a payment or refund throws on a store failure: the webhook answers 500, Stripe
   sends the event again, and the retry counts it once.
+- **The frames test** (task 11): lifetime counters per group, `exp:<mode>:frames-v1:<f3|f7>:<metric>` (400 days).
+  A funnel joins a group once, with its first paid preview request (`X-Variant`, free pot only, only while the test
+  is on): `funnel:<hash>:variant`. From then on its preview spend (`preview_cents`, give-backs too), its order's
+  production spend (`production_cents`, via `trackSpend({ orderOf })`), checkout (`checkouts`, once), payments
+  (`orders` once per funnel; `payments` and `paid_cents` per paying session), refunds (`refunds`, `refunded_cents`,
+  taken back out if the refund fails) count toward that group, in the same atomic step as their task-08 markers.
+  `visitors`: sessions that opened a story's form, once each (`exp:seen:<mode>:frames-v1:<HMAC of the session id>`).
+  The desk shows per group: contribution = paid − refunded − fees (estimate 5.7% + $0.30 per payment, as in the audit)
+  − preview − production, and contribution per 100 visitors. Decide with ≥ 30 paid orders per group, after the
+  refund window.
 - **Reconciliation** (desk "Check against Stripe", `GET /api/studio/report?day=&reconcile=1`): succeeded charges and
   refunds Stripe created that UTC day, limited to payments of our orders (`payment-order:<pi>`, or an order id of ours
   on the PaymentIntent, so a payment whose webhook never arrived shows up as a mismatch), summed per currency and

@@ -8,7 +8,8 @@ import { getStory } from "@/lib/stories";
 
 // Step 2 of the preview: put the hero into the story's key scenes (in parallel).
 // Each scene gets the approved portrait AND the real photos, so the face stays the child's own.
-// `only` repaints just the named scenes (the studio's "Repaint" button), on its own limit.
+// `only` paints just the named scenes: one is a repaint ("Not like them? Repaint", the studio), on its own limit;
+// several are a short preview (the frames test, task 11: the story's first two scenes).
 // `poster: true` paints the story's vertical poster instead (for the site's story cards).
 export async function POST(request: Request) {
   // Same-origin check and a per-IP limit before the body is even read; the specific limit and budget come later.
@@ -61,7 +62,7 @@ async function submit(request: Request, draft: string): Promise<Response> {
     await ticket.giveBack(); // nothing was sent to fal
     return Response.json({ error: "The studio is busy. Please try again in a minute." }, { status: 502 });
   }
-  const kind = poster ? "poster" : only ? "repaint" : "scene";
+  const kind = poster ? "poster" : only && only.length === 1 ? "repaint" : "scene";
   const paint = (prompt: string, aspect: "3:4" | "21:9") =>
     fal.queue.submit(IMAGE_MODEL, {
       input: { prompt, image_urls: [avatarUrl, ...photoUrls], aspect_ratio: aspect, num_images: 1, output_format: "jpeg" },

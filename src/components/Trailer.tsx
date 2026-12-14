@@ -41,6 +41,8 @@ type Props = {
   music?: string;
   /** Language of the title and end cards (the captions come already written). */
   lang?: Lang;
+  /** The short preview's cliffhanger (the frames test, task 11), shown on the end card under "To be continued". */
+  question?: string;
   onClose: () => void;
 };
 
@@ -321,6 +323,7 @@ export default function Trailer({
   film = false,
   music,
   lang = "en",
+  question,
   onClose,
 }: Props) {
   const words = WORDS[lang];
@@ -498,13 +501,27 @@ export default function Trailer({
           ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
           ctx.fillStyle = "rgba(255,255,255,0.75)";
           ctx.font = `700 26px ${fam}`;
-          ctx.fillText("TO BE CONTINUED…", W / 2, 380);
-          ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
-          fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
-          gradientText(`${childName}'s full movie`, W / 2, 470);
-          ctx.fillStyle = "#fff";
-          ctx.font = `600 32px ${fam}`;
-          ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
+          if (question) {
+            // The short preview stops on its question: "Can Max save the coral city?" (task 11).
+            ctx.fillText("TO BE CONTINUED…", W / 2, 360);
+            ctx.globalAlpha = alpha * ease((u - 0.6) / 0.6);
+            ctx.fillStyle = "#fff";
+            ctx.font = `700 44px ${fam}`;
+            const lines = wrap(ctx, question, W - 200).slice(0, 2);
+            lines.forEach((line, j) => ctx.fillText(line, W / 2, 418 + j * 54));
+            const y = 418 + lines.length * 54 + 52;
+            ctx.globalAlpha = alpha * ease((u - 1.1) / 0.6);
+            fitFont(ctx, `Find out in ${childName}'s full movie`, 700, 50, fam, W - 160);
+            gradientText(`Find out in ${childName}'s full movie`, W / 2, y);
+          } else {
+            ctx.fillText("TO BE CONTINUED…", W / 2, 380);
+            ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
+            fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
+            gradientText(`${childName}'s full movie`, W / 2, 470);
+            ctx.fillStyle = "#fff";
+            ctx.font = `600 32px ${fam}`;
+            ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
+          }
         }
         ctx.fillStyle = "#fff";
         ctx.globalAlpha = alpha * ease((u - 1.6) / 0.6) * 0.7;
@@ -531,7 +548,7 @@ export default function Trailer({
       }
       ctx.globalAlpha = 1;
     },
-    [brand, childName, film, frames, host, storyTitle, words],
+    [brand, childName, film, frames, host, question, storyTitle, words],
   );
 
   // Load the pictures and the brand font, then show the title card as the poster.

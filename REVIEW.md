@@ -15,6 +15,38 @@
 
 Автотесты не ходят в сеть: ключи провайдеров в `vitest.config.mts` пустые, платные вызовы замоканы.
 
+## Задача 11 — тест «3 кадра против 7» (14.12.2026)
+
+Статус: `IMPLEMENTED`, ждёт круга Codex.
+
+| Что | Файлы | Тест | Результат |
+| --- | --- | --- | --- |
+| Группы по анонимной сессии (стабильный хэш), выключатель, показ варианта команде | `src/lib/experiment.ts`, `src/components/Wizard.tsx` | `tests/routes/frames-test.test.ts` (4 000 сессий: доля f3 в 46–54%; одна сессия всегда в своей группе) | проходит |
+| Короткое превью: только две первые сцены у fal (как одно превью, не перерисовка), вопрос, закрытые сцены, конец трейлера | `src/app/api/preview/scenes/route.ts`, `src/lib/stories.ts` (`question`), `src/components/Wizard.tsx`, `src/components/Trailer.tsx` | `tests/routes/frames-test.test.ts`, `tests/unit/stories.test.ts`; Playwright | проходит |
+| Учёт по группам: посетители, превью, оформления, заказы, оплаты и двойная оплата, возвраты и неудачный возврат, расход превью и производства, вклад на 100 посетителей | `src/lib/analytics.ts` (`trackVisit`, `groupOf`, `testReport`), `src/lib/guard.ts` (`X-Variant`), `src/lib/production.ts`, `src/lib/refunds.ts`, `src/app/api/events/route.ts`, `src/app/api/studio/report/route.ts`, `src/components/OrderDesk.tsx` | `tests/routes/frames-test.test.ts`, `tests/unit/production.test.ts` | проходит |
+| Ничего о семье: id сессии хранится только как ключевой хэш, группа воронки под хэшем черновика | `src/lib/analytics.ts` | `tests/routes/frames-test.test.ts` | проходит |
+
+Проверка в Chromium (`next start` со сборкой `NEXT_PUBLIC_FRAMES_TEST=on`, все запросы к fal и оплате перехвачены, денег
+не тратилось): весь путь от формы до превью и кнопки оплаты.
+
+| Случай | Окно | Что запрошено у fal | Что видно | Заголовок `X-Variant` | Визит | В оплату ушло |
+| --- | --- | --- | --- | --- | --- | --- |
+| f3, Ocean | 375×667, 390×664 | `beach`, `dive` | 2 сцены, вопрос, 3 закрытые | f3 | 1 (после перезагрузки тоже 1) | 2 сцены и три `""` |
+| f3, Christmas | 1280×800, 320×568 | `window`, `sleigh` | 2 сцены, вопрос, 4 закрытые, без горизонтальной прокрутки | f3 | 1 | — |
+| f3, Dino | 320×568 | `map`, `valley` | 2 сцены, вопрос, 3 закрытые | f3 | 1 | — |
+| f7, Ocean | 375×667, 1280×800, 390×664 | все 5 | 5 сцен | f7 | 1 | все 5 сцен |
+| `?frames=3` | 390×664 | `beach`, `dive` | короткое | нет | 0 | 2 сцены и три `""` |
+| `?frames=7`, `?studio=1` | 390×664 | все 5 | полное | нет | 0 | все 5 сцен |
+
+Конец трейлера f3: «TO BE CONTINUED…», вопрос, «Find out in Max's full movie».
+
+```
+npm run check      → 0 ошибок линтера и типов; Test Files 35 passed (35), Tests 297 passed (297)
+npx next build     → успешно
+```
+
+Откат: `git revert` коммита задачи 11; пока переменная не включена, достаточно её не включать (все видят f7).
+
 ## Задача 10 — ревью Codex, круг 1 (14.12.2026): замечаний нет
 
 Круг на `9786cd3` (вместе со студийной сборкой образца `82d7510`): «Didn't find any major issues». Задача 10
