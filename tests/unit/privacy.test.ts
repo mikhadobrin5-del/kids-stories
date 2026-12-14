@@ -144,6 +144,25 @@ describe("an order's own files (task 06)", () => {
     expect((await getOrder(id))!.previewRefs).toHaveLength(2 + scenes.length);
   });
 
+  it("keeps the name recording the family confirmed with the order, and the movie ends with that copy (task 12)", async () => {
+    const recording = `previews/${hex(50)}.mp3`;
+    bucket.add(recording);
+    const nameCheck = { saying: "ZOR-ba", dedication: "For Zorbalina.", recordingRef: `b2:${recording}`, voice: "George", lang: "en", heardAt: "", confirmedAt: "" };
+    await updateOrder(id, (o) => ({ ...o, nameCheck }));
+    await transition(id, ["checkout"], "paid", "test");
+    await secureOrderFiles(id);
+    let o = (await getOrder(id))!;
+    expect(o.nameCheck!.recordingRef).toBe(`b2:orders/${id}/dedication.mp3`);
+    expect(bucket.keys()).toContain(`orders/${id}/dedication.mp3`);
+    expect(o.previewRefs).toContain(`b2:${recording}`);
+    expect((await startProduction(id)).ok).toBe(true);
+    expect((await getOrder(id))!.production!.shots.at(-1)!.line.ref).toBe(`b2:orders/${id}/dedication.mp3`);
+    await eraseOrder(id, "test");
+    o = (await getOrder(id))!;
+    expect(o.nameCheck).toBeNull();
+    expect(bucket.keys().filter((k) => k.endsWith(".mp3"))).toEqual([]);
+  });
+
   it("copies that land after an erase are deleted, not kept (Codex review, stage 3 round 2)", async () => {
     await transition(id, ["checkout"], "paid", "test");
     bucket.hooks.beforeCopy = async () => {

@@ -40,7 +40,30 @@ export type OrderContent = {
   photoRefs: string[];
   avatarRef: string;
   sceneRefs: string[];
+  /**
+   * Task 12: the name and the dedication the family heard and confirmed before paying. The movie's narrator says the
+   * name as spelled in `saying`, and the movie ends with the dedication: this very recording when the movie's voice
+   * and language are the ones it was made with. Orders made before task 12 have none.
+   */
+  nameCheck?: NameCheck | null;
 };
+
+export type NameCheck = {
+  /** How the name is said ("MY-uh"); "" when it is said as written. */
+  saying: string;
+  /** The last line of the movie, as typed (captions show it like this). */
+  dedication: string;
+  recordingRef: string;
+  voice: string;
+  lang: string;
+  /** When the family heard the recording, and when they confirmed it by ordering. */
+  heardAt: string;
+  confirmedAt: string;
+  /** Spelling changes the team made after the order (desk, a fix with reason "name"). */
+  changedByTeam?: number;
+};
+
+export type Fix = { id: string; reason: string; at: string; what: string[]; afterDelivery: boolean; deliveredAt: string | null };
 
 export type OutboxKind =
   | "studio-new-order"
@@ -136,6 +159,11 @@ export type Order = OrderContent & {
   refundRequest?: { attempt: number; status: "requested" | "sent" | "failed"; at: string; error: string; reason: string; refundId: string } | null;
   /** Refunds as Stripe reports them (ours and any made in the Stripe dashboard). */
   refunds?: { id: string; amountCents: number; currency: string; status: string; at: string; duplicate?: boolean }[];
+  /**
+   * Task 12: what the team redid and why (desk "Redo" with a reason, or a new spelling of the name). Redos with the
+   * same reason before the next delivery are one fix; delivering the fixed movie closes it (the time it took).
+   */
+  fixes?: Fix[];
   /** Card disputes (chargebacks) as Stripe reports them. */
   disputes?: { id: string; amountCents: number; status: string; reason: string; at: string }[];
   history: { at: string; status: OrderStatus; note: string }[];

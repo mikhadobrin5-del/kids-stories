@@ -15,6 +15,7 @@ import { CONSENT_VERSION, consentText } from "@/lib/consent";
 import { NAME_HINT, cleanName } from "@/lib/names";
 import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
 import { type Variant, anonKeeper, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
+import { DEDICATION_MAX, SAYING_MAX, cleanDedication, cleanSaying, defaultDedication } from "@/lib/voice-check";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -44,6 +45,11 @@ type Look = (typeof LOOKS)[number]["key"];
 type Clip = { state: "idle" | "working" | "done" | "failed"; url?: string; job?: string; error?: string };
 /** Studio: the narrator's recording of every scene (same order as the story's scenes). */
 type Narration = { lang: Lang; name: string; voice: string; urls: string[] };
+/**
+ * Task 12: the dedication the family heard, with the name, spelling and words it was recorded with. It counts as
+ * heard only while the form still says exactly that; `confirmedAt` is their "Sounds right".
+ */
+type VoiceCheck = { ref: string; url: string; name: string; saying: string; dedication: string; firstHeardAt: number; confirmedAt: number | null };
 
 // Everything needed to pick up where the parent left off (refresh, back from checkout, came back later).
 type Draft = {
@@ -91,6 +97,11 @@ type Draft = {
    * scene), and whether it counts in the test. Set when the preview is created; absent = f7, not counted.
    */
   frames?: { variant: Variant; counted: boolean };
+  /** Task 12: how the name is said, for the narrator ("MY-uh"); "" when it is said as written. */
+  saying: string;
+  /** The movie's last line as the family wrote it; null until they edit it (the default names who it is from). */
+  dedication: string | null;
+  voiceCheck: VoiceCheck | null;
   error: string;
   savedAt: number;
 };
@@ -125,6 +136,9 @@ const blank = (): Draft => ({
   narration: null,
   music: "",
   jobs: [],
+  saying: "",
+  dedication: null,
+  voiceCheck: null,
   error: "",
   savedAt: 0,
 });
@@ -231,6 +245,16 @@ function visitEvent() {
   }).catch(() => undefined);
 }
 
+/** A refusal from our server, with its machine-readable code when it gave one ("deleted", "name_check", …). */
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
 async function postJson<T>(url: string, body: unknown, requestKey = ""): Promise<T> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (draftForRequests) headers["X-Draft"] = draftForRequests;
@@ -238,8 +262,27 @@ async function postJson<T>(url: string, body: unknown, requestKey = ""): Promise
   if (requestKey) headers["X-Request-Key"] = requestKey;
   const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+  if (!r.ok) throw new ApiError(data.error || "Something went wrong. Please try again.", typeof data.code === "string" ? data.code : "");
   return data as T;
+}
+
+/** The movie's last line: what the family wrote, or the default for this name and relationship (task 12). */
+const dedicationOf = (d: Pick<Draft, "dedication" | "name" | "relationship">) =>
+  d.dedication ?? defaultDedication(cleanName(d.name) ?? (d.name.trim() || "your child"), d.relationship);
+
+/** The recording the family heard, if the form still says exactly what it was recorded with. */
+function heardNow(d: Draft): VoiceCheck | null {
+  const v = d.voiceCheck;
+  if (!v) return null;
+  const same = v.name === cleanName(d.name) && v.saying === cleanSaying(d.saying) && v.dedication === cleanDedication(dedicationOf(d));
+  return same ? v : null;
+}
+
+/** "Sounds right" (task 12): counted once per preview, with the time since the first listen. No name is sent. */
+function nameConfirmedEvent(ms: number) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  void fetch("/api/events", { method: "POST", headers, body: JSON.stringify({ event: "name_confirmed", ms }), keepalive: true }).catch(() => undefined);
 }
 
 /** Polls a preview job of draft `owner` until it is done. */
@@ -301,6 +344,11 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   const [notice, setNotice] = useState("");
   const [paying, setPaying] = useState(false);
   const [payError, setPayError] = useState("");
+  const [hearing, setHearing] = useState(false); // the narrator is recording the dedication (task 12)
+  const [nameError, setNameError] = useState("");
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const sayingRef = useRef<HTMLInputElement>(null);
+  const justRecorded = useRef(""); // the recording the family just asked for: it plays once it has loaded
   const [show, setShow] = useState<"" | "trailer" | "film">("");
   const [studio, setStudio] = useState(false);
   const [narr, setNarr] = useState<{ lang: Lang; name: string; voice: string }>({ lang: "en", name: "", voice: VOICES[0] });
@@ -910,7 +958,56 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     setStudioBusy("");
   }
 
+  /**
+   * Task 12: the narrator reads the movie's last line, with the name as the family spells it, in the movie's voice.
+   * The same words again just replay the recording (nothing is spent).
+   */
+  async function hearName() {
+    const c = dRef.current;
+    const ready = heardNow(c);
+    if (ready) {
+      void audioRef.current?.play().catch(() => undefined);
+      return;
+    }
+    const name = cleanName(c.name);
+    const saying = cleanSaying(c.saying);
+    const dedication = cleanDedication(dedicationOf(c));
+    if (!name) return setNameError(NAME_HINT);
+    if (saying === null) return setNameError("Please spell how the name sounds with letters only, like MY-uh.");
+    if (!dedication) return setNameError(`Please keep the last line to one short sentence (up to ${DEDICATION_MAX} characters), without links.`);
+    if (!c.id) update({}); // gives the draft its id (X-Draft): the recording belongs to this preview
+    setNameError("");
+    setHearing(true);
+    const mine = sameAs(preview);
+    try {
+      const r = await keyed("voicecheck")<{ ref: string; url: string }>("/api/preview/voice-check", { name, saying, dedication, again: !!c.voiceCheck });
+      if (!mine()) return; // deleted or started over meanwhile
+      justRecorded.current = r.ref;
+      update((cur) => ({
+        voiceCheck: { ref: r.ref, url: r.url, name, saying, dedication, firstHeardAt: cur.voiceCheck?.firstHeardAt ?? Date.now(), confirmedAt: null },
+      }));
+      // Played once it has loaded (onCanPlay below): some phones refuse play() this long after the tap.
+    } catch (e) {
+      if (mine()) setNameError(e instanceof Error ? e.message : "The narrator is busy. Please try again in a minute.");
+    } finally {
+      setHearing(false);
+    }
+  }
+
+  function confirmName() {
+    const v = heardNow(dRef.current);
+    if (!v) return;
+    const at = Date.now();
+    update({ voiceCheck: { ...v, confirmedAt: at } });
+    nameConfirmedEvent(at - v.firstHeardAt);
+  }
+
   async function checkout() {
+    const heard = heardNow(dRef.current);
+    if (!heard?.confirmedAt) {
+      setPayError("Please listen to how the movie says the name first, then tap “Sounds right”.");
+      return;
+    }
     setPaying(true);
     setPayError("");
     // Another tab may have saved this same preview under another id: use the saved one (see checkoutDraftId).
@@ -937,9 +1034,13 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           const s = c.scenes[i];
           return s ? s.ref : "";
         }),
+        // Task 12: what the family heard and confirmed; the movie ends with this recording.
+        nameCheck: { saying: heard.saying, dedication: heard.dedication, recordingRef: heard.ref },
       });
       window.location.href = url;
     } catch (e) {
+      // The server doesn't know this recording any more (or it says something else): listen again.
+      if (e instanceof ApiError && e.code === "name_check") update({ voiceCheck: null });
       setPayError(e instanceof Error ? e.message : "Checkout failed. Please try again.");
       setPaying(false);
     }
@@ -1069,6 +1170,70 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   if (d.phase === "reveal") {
     const settled = d.scenes.filter((s) => s !== null).length;
     const allSettled = settled === d.scenes.length;
+    // Task 12: the movie's last line, heard in the narrator's voice and confirmed before checkout.
+    const heard = heardNow(d);
+    const nameConfirmed = !!heard?.confirmedAt;
+    const nameCard = (
+      <div className="mt-5 rounded-2xl border-2 border-black/10 bg-white p-4 sm:p-5" data-testid="name-check">
+        <p className="text-lg font-extrabold">🔊 Hear how the movie says {childName}</p>
+        <p className="mt-1 text-sm text-muted">The movie ends with this line, read by its narrator. Listen before you order, so the name sounds just right.</p>
+        <label className="mt-3 block">
+          <span className="text-sm font-bold text-muted">The movie&apos;s last line</span>
+          <textarea
+            className={`${input} resize-none`}
+            rows={3}
+            value={dedicationOf(d)}
+            maxLength={DEDICATION_MAX}
+            autoComplete="off"
+            onChange={(e) => update({ dedication: e.target.value })}
+          />
+        </label>
+        <label className="mt-3 block">
+          <span className="text-sm font-bold text-muted">How do we say {childName}? (optional)</span>
+          <input
+            ref={sayingRef}
+            className={input}
+            placeholder="Maya → MY-uh"
+            value={d.saying}
+            maxLength={SAYING_MAX}
+            autoComplete="off"
+            onChange={(e) => update({ saying: e.target.value })}
+          />
+        </label>
+        <p className="mt-1.5 text-xs text-muted">Spell it the way it sounds. On screen, the name stays as you typed it.</p>
+        {nameError && <p className="mt-3 rounded-2xl bg-amber-50 p-3 text-sm font-bold text-amber-900">{nameError}</p>}
+        <button type="button" onClick={() => void hearName()} disabled={hearing} className="btn btn-ghost mt-3 w-full">
+          {hearing ? "The narrator is recording…" : heard ? "▶ Play it again" : `▶ Hear ${childName}'s name`}
+        </button>
+        {heard && (
+          <audio
+            ref={audioRef}
+            key={heard.ref}
+            src={heard.url}
+            controls
+            preload="auto"
+            className="mt-3 w-full"
+            onCanPlay={(e) => {
+              // A fresh recording plays once on its own (the family just asked for it); a restored one waits.
+              if (justRecorded.current !== heard.ref) return;
+              justRecorded.current = "";
+              void e.currentTarget.play().catch(() => undefined);
+            }}
+          />
+        )}
+        {heard && !heard.confirmedAt && (
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <button type="button" onClick={confirmName} className="btn btn-primary">
+              ✓ Sounds right
+            </button>
+            <button type="button" onClick={() => sayingRef.current?.focus()} className="btn btn-ghost">
+              Change how it&apos;s said
+            </button>
+          </div>
+        )}
+        {nameConfirmed && <p className="mt-3 font-bold text-emerald-700">✓ Sounds right. The movie will say it just like this.</p>}
+      </div>
+    );
     const trailerReady = allSettled && frames.length > 0;
     const firstDone = d.scenes.some(Boolean);
     const painted = d.scenes.filter(Boolean).length;
@@ -1514,6 +1679,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
               </label>
             ))}
           </div>
+          {salesOpen && nameCard}
           {salesOpen && (
             <p className="mt-4 text-sm text-muted">
               One-time payment of <strong className="text-foreground">{usd(OFFERS[d.offer].priceCents)}</strong>, no subscription. Your
@@ -1528,12 +1694,14 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           )}
           {payError && <p className="mt-4 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">{payError}</p>}
           {salesOpen ? (
-            <button onClick={checkout} disabled={paying || !allSettled} className="btn btn-primary mt-5 w-full text-lg">
+            <button onClick={checkout} disabled={paying || !allSettled || !nameConfirmed} className="btn btn-primary mt-5 w-full text-lg">
               {!allSettled
                 ? `Finishing the preview… (${settled}/${d.scenes.length})`
-                : paying
-                  ? "Opening secure checkout…"
-                  : `Secure checkout · ${usd(OFFERS[d.offer].priceCents)} →`}
+                : !nameConfirmed
+                  ? `Hear ${childName}'s name first ↑`
+                  : paying
+                    ? "Opening secure checkout…"
+                    : `Secure checkout · ${usd(OFFERS[d.offer].priceCents)} →`}
             </button>
           ) : (
             <button disabled className="btn btn-primary mt-5 w-full text-lg">
@@ -1605,6 +1773,22 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
               onChange={(e) => update({ name: e.target.value })}
             />
           </label>
+          {/* Task 12: an unusual name gets a spelling for the narrator; captions keep the name as typed. */}
+          <details className="-mt-3 text-sm" open={!!d.saying}>
+            <summary className="cursor-pointer font-bold text-accent">Unusual name? Tell us how to say it</summary>
+            <label className="mt-2 block">
+              <span className="text-muted">Spell {d.name.trim() ? `${d.name.trim()}` : "it"} the way it sounds (optional)</span>
+              <input
+                className={input}
+                placeholder="Maya → MY-uh"
+                value={d.saying}
+                maxLength={SAYING_MAX}
+                autoComplete="off"
+                onChange={(e) => update({ saying: e.target.value })}
+              />
+            </label>
+            <p className="mt-1.5 text-xs text-muted">You&apos;ll hear the narrator say it before you order. On screen, the name stays as you typed it.</p>
+          </details>
           <div>
             <p className="mb-2 font-bold">How old is {d.name.trim() || "your child"}?</p>
             <div className="flex flex-wrap gap-2">

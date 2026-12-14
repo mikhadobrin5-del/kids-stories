@@ -1,11 +1,12 @@
 import "server-only";
 import { randomUUID } from "node:crypto";
-import { clipPrompt, parseLook, scenePrompt } from "@/lib/ai";
-import { trackSpend } from "@/lib/analytics";
+import { clipPrompt, outroClipPrompt, parseLook, scenePrompt } from "@/lib/ai";
+import { type FixReason, trackFix, trackSpend } from "@/lib/analytics";
 import { COST_CENTS } from "@/lib/budget";
 import { kv } from "@/lib/kv";
-import { type Order, type OrderStatus, getOrder, requeueErase, updateOrder } from "@/lib/orders";
+import { type Fix, type Order, type OrderStatus, getOrder, requeueErase, updateOrder } from "@/lib/orders";
 import { type Lang, getStory, personalize } from "@/lib/stories";
+import { cleanSaying, spoken } from "@/lib/voice-check";
 import { VOICES } from "@/lib/voices";
 
 // Production of a paid order's full movie (audit task 05), as a queue of jobs per order, shot and version.
@@ -16,6 +17,9 @@ import { VOICES } from "@/lib/voices";
 //
 // Every shot is a 10-second clip animated from the scene the family approved, plus one narrated line.
 // A scene whose preview picture failed is painted first (a "still" job), as the preview page promised.
+// Task 12: the narrator says the name the way the family spelled it before paying, and the movie ends with an outro
+// shot (the last scene settling, 5 or 10 seconds) over the dedication the family heard: that very recording when
+// the movie's voice and language are the ones it was made with, otherwise the same words read again.
 // When all are done, the master is composed (clips back to back, the lines over them, the story's music
 // under everything) and checked (container, codecs, length) before the team watches it.
 //
@@ -50,8 +54,22 @@ export type Step = {
 /**
  * One scene of the movie, in the story's order (shot i is story scene i). `paint` exists only when the order had no
  * picture for the scene: the still is painted first, and the clip waits for it.
+ * Task 12: `text` is the line as captions show it, `spoken` what the narrator reads when the family spelled the name
+ * for the ear ("MY-uh"). The outro shot (`outro`) is last: it animates the picture of shot `from` (the story's last
+ * scene) for `ms`, under the dedication.
  */
-export type Shot = { key: string; still: string; text: string; paint?: Step | null; clip: Step; line: Step };
+export type Shot = {
+  key: string;
+  still: string;
+  text: string;
+  spoken?: string;
+  ms?: number;
+  outro?: boolean;
+  from?: string;
+  paint?: Step | null;
+  clip: Step;
+  line: Step;
+};
 
 export type Run = {
   at: string;
@@ -81,12 +99,21 @@ export type Production = {
 };
 
 export const SHOT_MS = 10_000;
+/** The outro is 5 seconds, or 10 when the dedication is too long to be read in 4.5 (about 13 characters a second). */
+export const OUTRO_SHORT_MS = 5_000;
+export const OUTRO_SHORT_CHARS = 55;
+export const OUTRO_KEY = "outro";
+export const outroMs = (said: string) => (said.length <= OUTRO_SHORT_CHARS ? OUTRO_SHORT_MS : SHOT_MS);
+export const shotMs = (s: Pick<Shot, "ms">) => s.ms ?? SHOT_MS;
 export const VOICE_IN_MS = 500;
 export const MAX_TRIES = 3; // the first try and two retries
 export const RETRY_DELAY_MS = [60_000, 5 * 60_000];
 /** A claimed step whose submission never got recorded (the worker died) is retried after this. */
 export const CLAIM_TIMEOUT_MS = 2 * 60_000;
 export const COST: Record<JobKind, number> = { still: COST_CENTS.image, clip: COST_CENTS.clip10, line: COST_CENTS.voiceLine, master: 5 };
+/** What one submission costs: a 5-second clip (the short outro) costs half a 10-second one. */
+export const costOf = (kind: JobKind, shot?: Pick<Shot, "ms"> | null) =>
+  kind === "clip" && shot && shotMs(shot) <= OUTRO_SHORT_MS ? COST_CENTS.clip5 : COST[kind];
 /**
  * A submission's request id, written aside right after the provider took the job, with a plain write that no other
  * worker can conflict with. Recording it on the order can lose to too many concurrent updates (or the function can
@@ -121,6 +148,12 @@ export type MediaInfo = {
 
 const step = (version = 1): Step => ({ status: "todo", version, attempts: 0, requestId: "", at: 0, ref: "", error: "" });
 
+/** What the narrator reads, when it differs from the caption: the name in the family's spelling for the ear. */
+const said = (text: string, name: string, saying: string): Pick<Shot, "spoken"> => {
+  const s = spoken(text, name, saying);
+  return s !== text ? { spoken: s } : {};
+};
+
 export const ACTIVE: ReadonlySet<OrderStatus> = new Set(["queued", "rendering"]);
 
 /** Starts production of a paid order: one shot per scene of the story, painting the ones the preview missed. */
@@ -143,11 +176,31 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
     return { ok: false, error: `the order has ${order.sceneRefs.length} scene pictures, the story has ${story.scenes.length}` };
   }
   if (!order.avatarRef) return { ok: false, error: "the order has no portrait" };
+  const nc = order.nameCheck ?? null;
+  const saying = nc?.saying ?? "";
   const shots: Shot[] = story.scenes.map((sc, i) => {
     const still = order.sceneRefs[i] ?? "";
     const text = personalize(lang === "ru" ? (sc.ru ?? sc.caption) : sc.caption, order.childName);
-    return { key: sc.key, still, text, paint: still ? null : step(), clip: step(), line: step() };
+    return { key: sc.key, still, text, ...said(text, order.childName, saying), paint: still ? null : step(), clip: step(), line: step() };
   });
+  // The dedication the family heard and confirmed before paying (orders made before task 12 have none).
+  if (nc?.dedication) {
+    const last = shots[shots.length - 1];
+    const sameRecording = !!nc.recordingRef && nc.voice === voice && nc.lang === lang;
+    const outro: Shot = {
+      key: OUTRO_KEY,
+      outro: true,
+      from: last.key,
+      still: last.still, // "" while the last scene is being painted: set when it is
+      text: nc.dedication,
+      ...said(nc.dedication, order.childName, saying),
+      ms: outroMs(spoken(nc.dedication, order.childName, saying)),
+      paint: null,
+      clip: step(),
+      line: sameRecording ? { ...step(), status: "done", ref: nc.recordingRef } : step(),
+    };
+    shots.push(outro);
+  }
   const toPaint = shots.filter((s) => s.paint).length;
   const at = new Date().toISOString();
   const r = await updateOrder(orderId, (o) =>
@@ -161,7 +214,13 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
           production: { startedAt: at, lang, voice, shots, master: step(), qc: null, costCents: 0, runs: [] },
           history: [
             ...o.history,
-            { at, status: "queued", note: `production started (${shots.length} shots${toPaint ? `, ${toPaint} to paint` : ""}, ${lang}, ${voice})` },
+            {
+              at,
+              status: "queued",
+              note:
+                `production started (${shots.length} shots${toPaint ? `, ${toPaint} to paint` : ""}, ${lang}, ${voice})` +
+                (shots.some((x) => x.outro) ? `; ends with the dedication${shots.at(-1)?.line.status === "done" ? " the family heard" : ", read again in this voice"}` : ""),
+            },
           ],
         },
   );
@@ -169,24 +228,108 @@ export async function startProduction(orderId: string, opts: { lang?: Lang; voic
   return r?.changed ? { ok: true } : { ok: false, error: `order is ${r?.order.status ?? "missing"}, not paid` };
 }
 
-/** Redo one shot's clip or narrated line as a new version. The master is recomposed afterwards. No new purchase. */
-export async function redo(orderId: string, shotKey: string, what: "clip" | "line", note = ""): Promise<boolean> {
+const FIXABLE: ReadonlySet<OrderStatus> = new Set(["queued", "rendering", "review", "ready", "delivered"]);
+
+/**
+ * The order's fixes with this one noted (task 12): the open fix with the same reason (not delivered yet) takes it,
+ * otherwise a new fix starts. Returns the fix that was started, if any.
+ */
+function noteFix(o: Order, reason: FixReason, what: string, at: string): { fixes: Fix[]; started: Fix | null } {
+  const fixes = [...(o.fixes ?? [])];
+  const open = fixes.findIndex((f) => f.reason === reason && !f.deliveredAt);
+  if (open >= 0) {
+    fixes[open] = { ...fixes[open], what: [...new Set([...fixes[open].what, what])] };
+    return { fixes, started: null };
+  }
+  const started: Fix = { id: `fix_${randomUUID()}`, reason, at, what: [what], afterDelivery: !!o.deliveredAt, deliveredAt: null };
+  return { fixes: [...fixes, started], started };
+}
+
+/**
+ * Redo one shot's clip or narrated line as a new version. The master is recomposed afterwards. No new purchase.
+ * With a reason (the desk always gives one) the redo is counted as a fix (task 12).
+ */
+export async function redo(orderId: string, shotKey: string, what: "clip" | "line", note = "", reason?: FixReason): Promise<boolean> {
   const at = new Date().toISOString();
+  let started: Fix | null = null;
   const r = await updateOrder(orderId, (o) => {
+    started = null;
     const p = o.production;
     const shot = p?.shots.find((s) => s.key === shotKey);
     // "delivered" too: a fix after delivery (task 07). The family keeps seeing the approved version meanwhile.
-    if (!p || !shot || o.erasedAt || !["queued", "rendering", "review", "ready", "delivered"].includes(o.status)) return null;
+    if (!p || !shot || o.erasedAt || !FIXABLE.has(o.status)) return null;
     shot[what] = step(shot[what].version + 1);
     p.master = step(p.master.version + 1);
     p.qc = null;
+    const fix = reason ? noteFix(o, reason, `${what} ${shotKey}`, at) : null;
+    started = fix?.started ?? null;
     return {
       ...o,
       status: o.status === "queued" ? "queued" : "rendering",
-      history: [...o.history, { at, status: o.status === "queued" ? "queued" : "rendering", note: `redo ${what} ${shotKey}${note ? `: ${note}` : ""}` }],
+      ...(fix ? { fixes: fix.fixes } : {}),
+      history: [
+        ...o.history,
+        { at, status: o.status === "queued" ? "queued" : "rendering", note: `redo ${what} ${shotKey}${reason ? ` (${reason})` : ""}${note ? `: ${note}` : ""}` },
+      ],
     };
   });
+  const fix = started as Fix | null;
+  if (r?.changed && fix) await trackFix(fix.id, reason!, Date.parse(fix.at), r.order.stripe.livemode ? "live" : "test");
   return r?.changed ?? false;
+}
+
+/**
+ * The family says the name is said wrong (task 12): the team types a new spelling for the ear ("MY-uh"). Every line
+ * that says the name is read again with it (the outro too, so the family's earlier recording is replaced), and the
+ * master is recomposed. Counted as a fix with reason "name". Captions keep the name as the family typed it.
+ */
+export async function changeSaying(orderId: string, raw: string): Promise<{ ok: boolean; error?: string; lines?: number }> {
+  const saying = cleanSaying(raw);
+  if (saying === null) return { ok: false, error: "Spell the name with letters only (for example MY-uh)." };
+  const at = new Date().toISOString();
+  let started: Fix | null = null;
+  let lines = 0;
+  const r = await updateOrder(orderId, (o) => {
+    started = null;
+    lines = 0;
+    const p = o.production;
+    if (!p || o.erasedAt || !FIXABLE.has(o.status) || (o.nameCheck?.saying ?? "") === saying) return null;
+    for (const shot of p.shots) {
+      const next = said(shot.text, o.childName, saying).spoken;
+      if (next === shot.spoken) continue;
+      if (next) shot.spoken = next;
+      else delete shot.spoken;
+      if (shot.outro) {
+        // A longer reading may need the 10-second outro: its clip is made again at the new length.
+        const ms = outroMs(next ?? shot.text);
+        if (ms !== shotMs(shot)) {
+          shot.ms = ms;
+          shot.clip = step(shot.clip.version + 1);
+        }
+      }
+      shot.line = step(shot.line.version + 1);
+      lines++;
+    }
+    p.master = step(p.master.version + 1);
+    p.qc = null;
+    const fix = noteFix(o, "name", "spelling", at);
+    started = fix.started;
+    const status: OrderStatus = o.status === "queued" ? "queued" : "rendering";
+    const base = o.nameCheck ?? { saying: "", dedication: "", recordingRef: "", voice: "", lang: "", heardAt: "", confirmedAt: "" };
+    return {
+      ...o,
+      status,
+      nameCheck: { ...base, saying, changedByTeam: (base.changedByTeam ?? 0) + 1 },
+      fixes: fix.fixes,
+      // No spelling in the history: an erase scrubs the order's names, not its history.
+      history: [...o.history, { at, status, note: `the team changed how the name is said (${lines} line${lines === 1 ? "" : "s"} read again)` }],
+    };
+  });
+  if (!r) return { ok: false, error: "No such order." };
+  if (!r.changed) return { ok: false, error: (r.order.nameCheck?.saying ?? "") === saying ? "The name is already said like that." : `The order is "${r.order.status}".` };
+  const fix = started as Fix | null;
+  if (fix) await trackFix(fix.id, "name", Date.parse(fix.at), r.order.stripe.livemode ? "live" : "test");
+  return { ok: true, lines };
 }
 
 /** Lets a step that waits for a person ("manual") run again, e.g. after the team raised the cost cap. */
@@ -243,13 +386,29 @@ function find(p: Production | null | undefined, kind: JobKind, shot: string): St
   return kind === "still" ? (s.paint ?? null) : s[kind];
 }
 
-/** The compose request: clips back to back, each narrated line half a second into its shot, music under all. */
-export function composeTracks(clips: string[], lines: string[], music: string | null) {
+/** Where each shot starts, for shots of these lengths (10 s each when not given). */
+const starts = (count: number, ms?: number[]) => {
+  const out: number[] = [];
+  let t = 0;
+  for (let i = 0; i < count; i++) {
+    out.push(t);
+    t += ms?.[i] ?? SHOT_MS;
+  }
+  return { at: out, total: t };
+};
+
+/**
+ * The compose request: clips back to back, each narrated line half a second into its shot, music under all.
+ * `ms` gives each shot's length (the outro is shorter); 10 seconds each when not given.
+ */
+export function composeTracks(clips: string[], lines: string[], music: string | null, ms?: number[]) {
+  const { at, total } = starts(clips.length, ms);
+  const len = (i: number) => ms?.[i] ?? SHOT_MS;
   const tracks: { id: string; type: "video" | "audio"; keyframes: { url: string; timestamp: number; duration: number }[] }[] = [
-    { id: "picture", type: "video", keyframes: clips.map((url, i) => ({ url, timestamp: i * SHOT_MS, duration: SHOT_MS })) },
-    { id: "narration", type: "audio", keyframes: lines.map((url, i) => ({ url, timestamp: i * SHOT_MS + VOICE_IN_MS, duration: SHOT_MS - VOICE_IN_MS })) },
+    { id: "picture", type: "video", keyframes: clips.map((url, i) => ({ url, timestamp: at[i], duration: len(i) })) },
+    { id: "narration", type: "audio", keyframes: lines.map((url, i) => ({ url, timestamp: at[i] + VOICE_IN_MS, duration: len(i) - VOICE_IN_MS })) },
   ];
-  if (music) tracks.push({ id: "music", type: "audio", keyframes: [{ url: music, timestamp: 0, duration: clips.length * SHOT_MS }] });
+  if (music) tracks.push({ id: "music", type: "audio", keyframes: [{ url: music, timestamp: 0, duration: total }] });
   return { tracks };
 }
 
@@ -262,23 +421,27 @@ const vttTime = (ms: number) => {
  * WebVTT captions for a composed film: each narrated line on screen while it is spoken (the timing of composeTracks).
  * Used for the site's sample movie; the delivered film's captions (audit task 13) use the same timing.
  */
-export function filmCaptions(lines: string[]): string {
+export function filmCaptions(lines: string[], ms?: number[]): string {
   const cue = (text: string) => text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/\s+/g, " ").trim();
+  const { at } = starts(lines.length, ms);
   return [
     "WEBVTT",
     "",
-    ...lines.flatMap((text, i) => [String(i + 1), `${vttTime(i * SHOT_MS + VOICE_IN_MS)} --> ${vttTime((i + 1) * SHOT_MS - 250)}`, cue(text), ""]),
+    ...lines.flatMap((text, i) => [String(i + 1), `${vttTime(at[i] + VOICE_IN_MS)} --> ${vttTime(at[i] + (ms?.[i] ?? SHOT_MS) - 250)}`, cue(text), ""]),
   ].join("\n");
 }
 
-/** Automatic checks on the composed master. A person still watches it in Safari and Chrome before approval. */
-export function qcVerdict(m: MediaInfo, shots: number): Qc {
+/**
+ * Automatic checks on the composed master. A person still watches it in Safari and Chrome before approval.
+ * `shots`: how many 10-second shots, or each shot's length in milliseconds.
+ */
+export function qcVerdict(m: MediaInfo, shots: number | number[]): Qc {
   const notes: string[] = [];
   if (!/mp4|mov/i.test(m.container)) notes.push(`container is ${m.container}, expected mp4`);
   if (!/h264|avc/i.test(m.codec)) notes.push(`video codec is ${m.codec}, expected H.264 (plays everywhere)`);
   if (!m.audioCodec) notes.push("no audio track");
   else if (!/aac/i.test(m.audioCodec)) notes.push(`audio codec is ${m.audioCodec}, expected AAC`);
-  const expected = (shots * SHOT_MS) / 1000;
+  const expected = (Array.isArray(shots) ? shots.reduce((a, b) => a + b, 0) : shots * SHOT_MS) / 1000;
   if (Math.abs(m.duration - expected) > 1.5) notes.push(`length is ${m.duration.toFixed(1)} s, expected about ${expected} s`);
   if (m.width < 1024) notes.push(`width is ${m.width}px, expected at least 1024px`);
   if (m.fps < 23 || m.fps > 61) notes.push(`frame rate is ${m.fps}`);
@@ -302,23 +465,26 @@ function inputFor(order: Order, p: Production, kind: JobKind, shot: Shot | null,
     };
   }
   if (kind === "clip" && shot) {
-    const scene = story?.scenes.find((s) => s.key === shot.key);
-    return { prompt: clipPrompt(scene?.prompt ?? "", parseLook(order.look), order.age), image_url: urls.still, duration: "10" };
+    const scene = story?.scenes.find((s) => s.key === (shot.from ?? shot.key));
+    const look = parseLook(order.look);
+    const prompt = shot.outro ? outroClipPrompt(scene?.prompt ?? "", look, order.age) : clipPrompt(scene?.prompt ?? "", look, order.age);
+    return { prompt, image_url: urls.still, duration: String(shotMs(shot) / 1000) };
   }
   if (kind === "line" && shot) {
     const i = p.shots.indexOf(shot);
+    const read = (s?: Shot) => (s ? (s.spoken ?? s.text) : undefined);
     return {
-      text: shot.text,
+      text: read(shot),
       voice: p.voice,
       stability: 0.45,
       similarity_boost: 0.75,
       style: 0.35,
       speed: 0.92,
-      previous_text: p.shots[i - 1]?.text,
-      next_text: p.shots[i + 1]?.text,
+      previous_text: read(p.shots[i - 1]),
+      next_text: read(p.shots[i + 1]),
     };
   }
-  return composeTracks(urls.clips ?? [], urls.lines ?? [], urls.music ?? null);
+  return composeTracks(urls.clips ?? [], urls.lines ?? [], urls.music ?? null, p.shots.map(shotMs));
 }
 
 /** Saves a change to one step, only if it is still the same version (a redo or another worker may have moved on). */
@@ -410,7 +576,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
       }
       if (kind === "master") {
         try {
-          qc = qcVerdict(await provider.inspect(result.url), p.shots.length);
+          qc = qcVerdict(await provider.inspect(result.url), p.shots.map(shotMs));
         } catch (e) {
           // Collected again next time. The copy just stored isn't saved anywhere: if the order was erased while it
           // was being stored, it must go now (the erase may already have swept the folder).
@@ -425,10 +591,12 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         Object.assign(x, { status: "done", ref, error: "" });
         pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId, cents: 0, outcome: "done" });
         if (kind === "still") {
-          // The painted scene becomes the shot's picture and the order's scene picture (same position).
+          // The painted scene becomes the shot's picture and the order's scene picture (same position), and the
+          // outro's when it animates this scene (task 12).
           const i = pp.shots.findIndex((z) => z.key === shot);
           pp.shots[i].still = ref;
           o.sceneRefs[i] = ref;
+          for (const z of pp.shots) if (z.from === shot && !z.still) z.still = ref;
         }
         if (kind === "master") {
           pp.qc = qc;
@@ -487,7 +655,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
     }
 
     // Claim it (and its estimated cost) before submitting, so no other worker submits it too.
-    const cents = COST[kind];
+    const cents = costOf(kind, sh);
     let overCap = false;
     const claimed = await save(fresh.id, kind, shot, s.version, (x, pp, o) => {
       // Never submit for an erased order, or one refunded or cancelled since the check above.
@@ -553,7 +721,7 @@ async function record(orderId: string, kind: JobKind, shot: string, version: num
   const r = await save(orderId, kind, shot, version, (x, pp) => {
     if (x.status !== "running" || x.requestId || x.claim !== claim) return false;
     x.requestId = requestId;
-    pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId, cents: COST[kind], outcome: "submitted" });
+    pp.runs.push({ at: new Date(now).toISOString(), kind, shot, version: x.version, requestId, cents: costOf(kind, pp.shots.find((z) => z.key === shot)), outcome: "submitted" });
     return true;
   });
   return r?.changed ?? false;

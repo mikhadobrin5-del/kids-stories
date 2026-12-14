@@ -22,6 +22,8 @@ export function startOverPatch() {
     portraits: [] as never[],
     portraitJobs: [] as string[],
     narration: null,
+    // The name recording is tied to the old preview (checkout only accepts it for that one): heard again for this one.
+    voiceCheck: null,
     pending: {} as Record<string, { key: string; sig: string }>,
     error: "",
   };
@@ -85,6 +87,8 @@ export type PreviewFiles = {
   clip?: { url?: string; state?: string } | null;
   shots?: { url?: string; state?: string }[];
   narration?: { urls: string[] } | null;
+  /** Task 12: the dedication with the child's name, as the family heard it. */
+  voiceCheck?: { url?: string; ref?: string } | null;
 };
 
 /**
@@ -108,6 +112,7 @@ export function previewRefs(d: PreviewFiles): string[] {
     fromUrl(d.clip?.url),
     ...(d.shots ?? []).map((x) => fromUrl(x.url)),
     ...(d.narration?.urls ?? []).map(fromUrl),
+    d.voiceCheck?.ref ?? "",
   ];
   return [...new Set(refs.filter(Boolean))];
 }

@@ -1,5 +1,7 @@
 import { z } from "zod";
 import { NAME_HINT, cleanName } from "@/lib/names";
+import { recordingSays } from "@/lib/name-recording";
+import { cleanDedication, cleanSaying } from "@/lib/voice-check";
 import { trackStage } from "@/lib/analytics";
 import { CONSENT_VERSION } from "@/lib/consent";
 import { guard } from "@/lib/guard";
@@ -30,6 +32,8 @@ const Order = z.object({
   avatarRef: ref,
   // Positional: entry i is story scene i, "" when its preview picture failed (production paints it).
   sceneRefs: z.array(z.union([ref, z.literal("")])).min(1).max(8),
+  // Task 12: the name and dedication the family heard and confirmed (the recording proves what they heard).
+  nameCheck: z.object({ saying: z.string().max(200), dedication: z.string().max(400), recordingRef: ref }),
 });
 
 type SessionParams = Stripe.Checkout.SessionCreateParams;
@@ -181,9 +185,18 @@ export async function POST(request: Request) {
     return Response.json({ error: "Some order details are missing." }, { status: 400 });
   }
 
+  const saying = cleanSaying(o.nameCheck.saying);
+  const dedication = cleanDedication(o.nameCheck.dedication);
+  if (saying === null || !dedication) return Response.json({ error: "Please listen to the name again.", code: "name_check" }, { status: 400 });
+
   const deleted = () => Response.json({ error: "This preview was deleted. Please start a new one.", code: "deleted" }, { status: 410 });
   try {
     if (await previewDeleted(o.draftId)) return deleted(); // its files are gone: nothing to make a movie from
+    // Only the recording this server made for this preview, name, spelling and dedication: that is what the movie
+    // ends with, so the order must say exactly what the family heard.
+    const heard = await recordingSays(o.nameCheck.recordingRef, { draft: o.draftId, name: o.childName, saying, dedication });
+    if (!heard) return Response.json({ error: "Please listen to the name again.", code: "name_check" }, { status: 400 });
+    const at = new Date().toISOString();
     const order = await orderForDraft(
       o.draftId,
       {
@@ -197,6 +210,15 @@ export async function POST(request: Request) {
         photoRefs: o.photoRefs,
         avatarRef: o.avatarRef,
         sceneRefs: o.sceneRefs,
+        nameCheck: {
+          saying,
+          dedication,
+          recordingRef: o.nameCheck.recordingRef,
+          voice: heard.voice,
+          lang: heard.lang,
+          heardAt: new Date(heard.at).toISOString(),
+          confirmedAt: at,
+        },
       },
       CONSENT_VERSION,
     );

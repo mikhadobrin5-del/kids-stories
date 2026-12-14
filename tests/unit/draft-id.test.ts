@@ -115,4 +115,9 @@ describe("files a preview deletion covers (task 06)", () => {
       "b2:previews/line2.mp3",
     ]);
   });
+  it("the name recording the family heard goes too, and starting over drops it (task 12)", () => {
+    const refs = previewRefs({ photoRefs: [], avatar: null, scenes: [], voiceCheck: { ref: "b2:previews/name.mp3", url: "/api/media?ref=x" } });
+    expect(refs).toEqual(["b2:previews/name.mp3"]);
+    expect(startOverPatch().voiceCheck).toBeNull(); // checkout accepts it only for the preview it was made for
+  });
 });

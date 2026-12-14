@@ -4,6 +4,7 @@
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { useCallback, useEffect, useState } from "react";
+import { FIX_REASONS } from "@/lib/fix-reasons";
 import { VARIANTS, VARIANT_LABEL, type Variant } from "@/lib/experiment";
 import { VOICES } from "@/lib/voices";
 
@@ -33,6 +34,17 @@ type Detail = Summary & {
   photos: string[];
   portrait: string;
   scenes: string[];
+  nameCheck: null | {
+    saying: string;
+    dedication: string;
+    voice: string;
+    lang: string;
+    heardAt: string;
+    confirmedAt: string;
+    changedByTeam: number;
+    recording: string;
+  };
+  fixes: { id: string; reason: string; at: string; what: string[]; afterDelivery: boolean; deliveredAt: string | null }[];
   capCents: number;
   production: null | {
     lang: string;
@@ -42,7 +54,7 @@ type Detail = Summary & {
     runs: { at: string; kind: string; shot: string; version: number; cents: number; outcome: string; error?: string }[];
     master: StepView;
     approvedVersion: number | null;
-    shots: { key: string; text: string; still: string; paint: StepView | null; clip: StepView; line: StepView }[];
+    shots: { key: string; text: string; spoken: string | null; outro: boolean; seconds: number; still: string; paint: StepView | null; clip: StepView; line: StepView }[];
   };
 };
 
@@ -182,6 +194,8 @@ function One({ id }: { id: string }) {
   const [busy, setBusy] = useState(false);
   const [lang, setLang] = useState("en");
   const [voice, setVoice] = useState<string>(VOICES[0]);
+  const [reason, setReason] = useState("");
+  const [saying, setSaying] = useState("");
 
   const refresh = useCallback(
     () =>
@@ -199,6 +213,10 @@ function One({ id }: { id: string }) {
   }, [id]);
 
   async function run(body: Record<string, unknown>, confirmText?: string) {
+    if (body.action === "redo" && !reason) {
+      setError("Choose why first (the reason for the redo).");
+      return;
+    }
     if (confirmText && !window.confirm(confirmText)) return;
     setBusy(true);
     setError(await act({ id, ...body }));
@@ -243,6 +261,56 @@ function One({ id }: { id: string }) {
         </div>
       </div>
 
+      {/* Task 12: what the family heard before paying; the team can change how the name is said. */}
+      {!o.erasedAt && (
+        <div className="card space-y-2 p-4 text-sm" data-testid="name-check">
+          <p className="font-bold">Name and dedication</p>
+          {o.nameCheck ? (
+            <>
+              <p>
+                Said as: <strong>{o.nameCheck.saying || `${o.child} (as written)`}</strong> · dedication: &ldquo;{o.nameCheck.dedication}&rdquo;
+              </p>
+              <p className="text-muted">
+                Heard {when(o.nameCheck.heardAt)} in {o.nameCheck.voice} ({o.nameCheck.lang}), confirmed by ordering {when(o.nameCheck.confirmedAt)}
+                {o.nameCheck.changedByTeam ? ` · spelling changed by the team ${o.nameCheck.changedByTeam}×` : ""}
+              </p>
+              {o.nameCheck.recording && <audio src={o.nameCheck.recording} controls preload="none" className="h-8" />}
+            </>
+          ) : (
+            <p className="text-muted">Ordered before the name check: no confirmed recording, no dedication.</p>
+          )}
+          {p && (
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              <input
+                className="rounded-xl border-2 border-black/10 px-3 py-1"
+                placeholder="Say it like (e.g. MY-uh)"
+                value={saying}
+                maxLength={40}
+                onChange={(e) => setSaying(e.target.value)}
+              />
+              <button
+                className="btn btn-ghost"
+                disabled={busy || !saying.trim()}
+                onClick={() => run({ action: "saying", saying }, "Read every line with the name again with this spelling (about $0.02 a line), and recompose the movie? Counted as a name fix.")}
+              >
+                Fix how the name is said
+              </button>
+            </div>
+          )}
+          {o.fixes.length > 0 && (
+            <div className="pt-1">
+              <p className="font-bold">Fixes</p>
+              {o.fixes.map((f) => (
+                <p key={f.id} className="text-muted">
+                  {when(f.at)} · {f.reason} · {f.what.join(", ")}
+                  {f.afterDelivery ? " · after delivery" : ""} · {f.deliveredAt ? `delivered ${when(f.deliveredAt)}` : "open"}
+                </p>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+
       {!p && o.status === "paid" && (
         <div className="card flex flex-wrap items-center gap-3 p-4">
           <span className="font-bold">Start production</span>
@@ -258,7 +326,12 @@ function One({ id }: { id: string }) {
           <button
             className="btn btn-primary"
             disabled={busy}
-            onClick={() => run({ action: "start", lang, voice }, `Start production? About ${o.scenes.length} × $0.44 for clips and lines, plus the master. Cap ${usd(o.capCents)}.`)}
+            onClick={() =>
+              run(
+                { action: "start", lang, voice },
+                `Start production? About ${o.scenes.length} × $0.44 for clips and lines${o.nameCheck ? ", $0.21–0.42 for the ending with the dedication" : ""}, plus the master. Cap ${usd(o.capCents)}.`,
+              )
+            }
           >
             Start
           </button>
@@ -275,6 +348,14 @@ function One({ id }: { id: string }) {
             <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "tick" })}>
               {busy ? "Working…" : "Check progress"}
             </button>
+            <select className="rounded-xl border-2 border-black/10 px-3 py-1 text-sm" value={reason} onChange={(e) => setReason(e.target.value)} aria-label="Why redo">
+              <option value="">Redo because…</option>
+              {FIX_REASONS.map((r) => (
+                <option key={r} value={r}>
+                  {r}
+                </option>
+              ))}
+            </select>
             {[p.master, ...p.shots.flatMap((s) => [...(s.paint ? [s.paint] : []), s.clip, s.line])].some((s) => s.status === "manual") && (
               <button className="btn btn-ghost" disabled={busy} onClick={() => run({ action: "resume" }, "Run the waiting steps again?")}>
                 Run waiting steps again
@@ -285,10 +366,27 @@ function One({ id }: { id: string }) {
             {p.shots.map((s, i) => (
               <div key={s.key} className="flex flex-wrap items-start gap-4 border-t border-black/5 pt-3">
                 {s.still && <img src={s.still} alt={`Scene ${i + 1}`} className="h-20 rounded-lg object-cover" />}
-                <p className="w-56 text-sm">{s.text}</p>
+                <div className="w-56 text-sm">
+                  {s.outro && <p className="font-bold">Ending · dedication · {s.seconds} s</p>}
+                  <p>{s.text}</p>
+                  {s.spoken && <p className="text-muted">said: {s.spoken}</p>}
+                </div>
                 {s.paint && <StepCell label="scene picture" s={s.paint} />}
-                <StepCell label="clip" s={s.clip} onRedo={() => run({ action: "redo", shot: s.key, what: "clip" }, "Make a new clip for this shot (about $0.42)?")} />
-                <StepCell label="line" s={s.line} onRedo={() => run({ action: "redo", shot: s.key, what: "line" }, "Record this line again (about $0.02)?")} />
+                <StepCell
+                  label="clip"
+                  s={s.clip}
+                  onRedo={() => run({ action: "redo", shot: s.key, what: "clip", reason }, `Make a new clip for this shot (about $${s.seconds > 5 ? "0.42" : "0.21"}, reason: ${reason})?`)}
+                />
+                <StepCell
+                  label="line"
+                  s={s.line}
+                  onRedo={() =>
+                    run(
+                      { action: "redo", shot: s.key, what: "line", reason },
+                      s.outro ? `Record the dedication again in ${p.voice}? It replaces the recording the family heard (reason: ${reason}).` : `Record this line again (about $0.02, reason: ${reason})?`,
+                    )
+                  }
+                />
               </div>
             ))}
           </div>
@@ -429,6 +527,8 @@ type DayNumbers = {
   totalCostCents: number;
   paidFunnelCostCents: number;
   money: Record<string, { paidCents: number; payments: number; refundedCents: number; refunds: number }>;
+  names?: { heard: number; changed: number; changes: number; confirmed: number; avgConfirmSeconds: number | null };
+  fixes?: { byReason: Record<string, number>; total: number; delivered: number; avgHours: number | null };
   uploads?: {
     devices: Record<string, Record<string, number>>;
     reasons: Record<string, number>;
@@ -567,6 +667,19 @@ function Numbers() {
           </p>
           <p>Previews behind today&apos;s paid orders cost {usd(r.paidFunnelCostCents)}.</p>
           {r.uploads && <UploadNumbers u={r.uploads} />}
+          {r.names && (
+            <p data-testid="name-numbers">
+              Name check: {r.names.heard} heard · {r.names.changed} changed the spelling or dedication ({r.names.changes} times) · {r.names.confirmed} confirmed
+              {r.names.avgConfirmSeconds !== null ? ` · ${r.names.avgConfirmSeconds} s on average from first listen to confirm` : ""}
+            </p>
+          )}
+          {r.fixes && (
+            <p data-testid="fix-numbers">
+              Fixes: {r.fixes.total ? FIX_REASONS.map((k) => `${k} ${r.fixes!.byReason[k] ?? 0}`).join(" · ") : "none"}
+              {r.fixes.total ? ` · name ${Math.round((100 * (r.fixes.byReason.name ?? 0)) / r.fixes.total)}%` : ""} · delivered {r.fixes.delivered}
+              {r.fixes.avgHours !== null ? `, ${r.fixes.avgHours} h on average` : ""}
+            </p>
+          )}
           {Object.entries(r.money).map(([c, m]) => (
             <p key={c}>
               {c.toUpperCase()}: paid {usd(m.paidCents)} ({m.payments}) · refunded {usd(m.refundedCents)} ({m.refunds})

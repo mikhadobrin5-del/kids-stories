@@ -1,4 +1,5 @@
 import "server-only";
+import { FIX_REASONS, type FixReason } from "@/lib/fix-reasons";
 import { createHmac } from "node:crypto";
 import type Stripe from "stripe";
 import { type Incr, type Step, kv } from "@/lib/kv";
@@ -23,7 +24,7 @@ export type Stage = "preview" | "checkout" | "paid" | "delivered" | "refunded";
 
 export const STAGES: Stage[] = ["preview", "checkout", "paid", "delivered", "refunded"];
 /** Spend kinds: the guard's actions (each paid endpoint) plus the production worker. */
-export const SPEND_KINDS = ["avatar", "portraits", "repaint", "scenes", "clip", "film", "voice", "music", "check", "sample", "production"] as const;
+export const SPEND_KINDS = ["avatar", "portraits", "repaint", "scenes", "clip", "film", "voice", "voicecheck", "music", "check", "sample", "production"] as const;
 /** Currencies we sell in (orders are USD today); reconciliation also reports any other currency Stripe returns. */
 export const CURRENCIES = ["usd"];
 
@@ -234,6 +235,50 @@ export function trackUpload(event: UploadEvent, draftId: string, device: Device,
   });
 }
 
+// ——— The name and the dedication before payment, and fixes after delivery (task 12) ———
+// heard: the family listened to the dedication with the name (once per funnel). changed: they changed the spelling or
+// the dedication and listened again (once per funnel; `name:changes` counts every time). confirmed: they confirmed
+// what they heard (once per funnel), with the time from the first listen (`name:confirm_ms` ÷ `name:confirmed`).
+
+export const NAME_EVENTS = ["heard", "changed", "confirmed"] as const;
+export type NameEvent = (typeof NAME_EVENTS)[number];
+const WEEK_MS = 7 * 24 * 3600 * 1000;
+
+export function trackNameCheck(event: NameEvent, draftId: string, opts: { ms?: number; at?: number; mode?: Mode } = {}): Promise<void> {
+  return safe(`name ${event}`, async () => {
+    if (!DRAFT_ID.test(draftId)) return;
+    const at = opts.at ?? Date.now();
+    const mode = opts.mode ?? deploymentMode();
+    const day = dayOf(at);
+    const ms = event === "confirmed" && Number.isFinite(opts.ms) ? Math.min(WEEK_MS, Math.max(0, Math.round(opts.ms!))) : null;
+    await kv().apply([
+      {
+        once: { key: `funnel:${funnelId(draftId)}:name:${event}`, value: day, ttlSeconds: FUNNEL_TTL },
+        incr: [stat(mode, day, `name:${event}`, 1), ...(ms !== null ? [stat(mode, day, "name:confirm_ms", ms), stat(mode, day, "name:confirm_timed", 1)] : [])],
+      },
+      ...(event === "changed" ? [{ incr: [stat(mode, day, "name:changes", 1)] }] : []),
+    ]);
+  });
+}
+
+// Why the team redoes part of a movie: counted per reason, on the day it was asked (reasons in fix-reasons.ts).
+export { FIX_REASONS, type FixReason };
+
+/** A fix the team started (desk "Redo"), once per fix id. */
+export function trackFix(fixId: string, reason: FixReason, at = Date.now(), mode = deploymentMode()): Promise<void> {
+  return safe("fix", async () => {
+    await kv().apply([{ once: { key: `counted:fix:${fixId}`, value: "1", ttlSeconds: TTL }, incr: [stat(mode, dayOf(at), `fixes:${reason}`, 1)] }]);
+  });
+}
+
+/** A fixed movie went back to the family: the time the fix took, counted once per fix, on the day it was delivered. */
+export function trackFixDelivered(fixId: string, ms: number, at = Date.now(), mode = deploymentMode()): Promise<void> {
+  return safe("fix delivered", async () => {
+    const took = Math.max(0, Math.round(ms));
+    await kv().apply([{ once: { key: `counted:fix-done:${fixId}`, value: "1", ttlSeconds: TTL }, incr: [stat(mode, dayOf(at), "fixes_done", 1), stat(mode, dayOf(at), "fix_ms", took)] }]);
+  });
+}
+
 /**
  * A payment Stripe confirmed (webhook), counted once per paying session — a duplicate payment counts too, as it is
  * real money Stripe reports. The first payment of a funnel also records what its previews cost us. Throws on a
@@ -327,6 +372,9 @@ export type DayReport = {
   /** What the previews of the funnels that paid this day cost (spend linked to confirmed payments). */
   paidFunnelCostCents: number;
   money: Record<string, { paidCents: number; payments: number; refundedCents: number; refunds: number }>;
+  /** Task 12: the name check before payment, and fixes after delivery by reason with the time they took. */
+  names: { heard: number; changed: number; changes: number; confirmed: number; avgConfirmSeconds: number | null };
+  fixes: { byReason: Record<FixReason, number>; total: number; delivered: number; avgHours: number | null };
   /** Task 10: photo uploads per device, why photos were turned away, and what one accepted photo cost in previews. */
   uploads: {
     devices: Record<Device, Record<UploadEvent, number>>;
@@ -363,6 +411,11 @@ export async function dayReport(day: string, mode: Mode): Promise<DayReport> {
   );
   const photosOk = await read("uploads:photos_ok");
   const freeCostCents = await read("cost_pot:free");
+  const [heard, changed, changes, confirmed, confirmMs, timed] = await Promise.all(
+    ["name:heard", "name:changed", "name:changes", "name:confirmed", "name:confirm_ms", "name:confirm_timed"].map(read),
+  );
+  const byReason = Object.fromEntries(await Promise.all(FIX_REASONS.map(async (r) => [r, await read(`fixes:${r}`)] as const))) as Record<FixReason, number>;
+  const [fixesDone, fixMs] = await Promise.all(["fixes_done", "fix_ms"].map(read));
   return {
     day,
     mode,
@@ -371,6 +424,13 @@ export async function dayReport(day: string, mode: Mode): Promise<DayReport> {
     totalCostCents: Object.values(costCents).reduce((a, b) => a + b, 0),
     paidFunnelCostCents: await read("paid_funnel_cost_cents"),
     money,
+    names: { heard, changed, changes, confirmed, avgConfirmSeconds: timed ? Math.round(confirmMs / timed / 100) / 10 : null },
+    fixes: {
+      byReason,
+      total: Object.values(byReason).reduce((a, b) => a + b, 0),
+      delivered: fixesDone,
+      avgHours: fixesDone ? Math.round((fixMs / fixesDone / 3_600_000) * 10) / 10 : null,
+    },
     uploads: { devices, reasons, photosOk, freeCostCents, centsPerAcceptedPhoto: photosOk ? Math.round((freeCostCents / photosOk) * 10) / 10 : null },
   };
 }

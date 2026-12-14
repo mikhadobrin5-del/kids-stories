@@ -2,10 +2,11 @@ import { after } from "next/server";
 import { deliverMovie, isLate } from "@/lib/delivery";
 import { falProvider } from "@/lib/fal-provider";
 import { flushOutbox } from "@/lib/fulfil";
+import { FIX_REASONS, type FixReason } from "@/lib/analytics";
 import { guard } from "@/lib/guard";
 import { type Order, ORDER_ID, type OrderView, getOrder, itemKey, listOrderIds, orderNumber } from "@/lib/orders";
 import { deliveryLink, eraseOrder, revokeDeliveryLink, secureOrderFiles } from "@/lib/privacy";
-import { advance, approve, capCents, redo, resume, startProduction } from "@/lib/production";
+import { advance, approve, capCents, changeSaying, redo, resume, startProduction } from "@/lib/production";
 import { refundOrder } from "@/lib/refunds";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
@@ -62,6 +63,20 @@ async function detail(o: Order) {
     photos: await Promise.all(o.photoRefs.map(signed)),
     portrait: await signed(o.avatarRef),
     scenes: await Promise.all(o.sceneRefs.map(signed)),
+    // Task 12: what the family heard and confirmed before paying, and what the team fixed since.
+    nameCheck: o.nameCheck
+      ? {
+          saying: o.nameCheck.saying,
+          dedication: o.nameCheck.dedication,
+          voice: o.nameCheck.voice,
+          lang: o.nameCheck.lang,
+          heardAt: o.nameCheck.heardAt,
+          confirmedAt: o.nameCheck.confirmedAt,
+          changedByTeam: o.nameCheck.changedByTeam ?? 0,
+          recording: await signed(o.nameCheck.recordingRef),
+        }
+      : null,
+    fixes: o.fixes ?? [],
     capCents: capCents(),
     production: p
       ? {
@@ -76,6 +91,9 @@ async function detail(o: Order) {
             p.shots.map(async (s) => ({
               key: s.key,
               text: s.text,
+              spoken: s.spoken ?? null,
+              outro: !!s.outro,
+              seconds: (s.ms ?? 10_000) / 1000,
               still: await signed(s.still),
               paint: s.paint ? { ...s.paint, url: "" } : null,
               clip: { ...s.clip, url: await signed(s.clip.ref) },
@@ -103,7 +121,7 @@ export async function GET(request: Request) {
   return Response.json({ orders: orders.map(summary), total, next: offset + ids.length < total ? offset + ids.length : null });
 }
 
-type Action = { action?: unknown; id?: unknown; shot?: unknown; what?: unknown; lang?: unknown; voice?: unknown; note?: unknown };
+type Action = { action?: unknown; id?: unknown; shot?: unknown; what?: unknown; lang?: unknown; voice?: unknown; note?: unknown; reason?: unknown; saying?: unknown };
 
 export async function POST(request: Request) {
   const refused = guard(request, "api");
@@ -129,9 +147,19 @@ export async function POST(request: Request) {
     case "redo": {
       const what = b.what === "line" ? "line" : b.what === "clip" ? "clip" : null;
       if (!what || typeof b.shot !== "string") return Response.json({ error: "Say which shot and what to redo." }, { status: 400 });
-      const ok = await redo(id, b.shot, what, typeof b.note === "string" ? b.note.slice(0, 200) : "");
+      // Task 12: every redo says why (the share of fixes for the name is one of the launch numbers).
+      const reason = FIX_REASONS.find((r) => r === b.reason) as FixReason | undefined;
+      if (!reason) return Response.json({ error: `Say why: ${FIX_REASONS.join(", ")}.` }, { status: 400 });
+      const ok = await redo(id, b.shot, what, typeof b.note === "string" ? b.note.slice(0, 200) : "", reason);
       if (ok) kick();
       return Response.json({ ok }, { status: ok ? 200 : 409 });
+    }
+    case "saying": {
+      // The name is said wrong: a new spelling for the ear, every line with the name read again (a "name" fix).
+      if (typeof b.saying !== "string") return Response.json({ error: "Type how the name is said." }, { status: 400 });
+      const r = await changeSaying(id, b.saying);
+      if (r.ok) kick();
+      return r.ok ? Response.json(r) : Response.json({ error: r.error }, { status: 409 });
     }
     case "resume": {
       const ok = await resume(id);

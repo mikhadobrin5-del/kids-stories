@@ -50,6 +50,14 @@ vi.mock("@/lib/stripe", () => ({
   siteUrl: () => "https://site.test",
 }));
 
+// Task 12: the dedication the family heard (the server remembers what each recording says; see route()).
+const DEDICATION = "This movie is for Zorbalina, with love from Dad.";
+const SAYING = "ZOR-ba-lee-na";
+const RECORDINGS: [string, string][] = [
+  ["Zorbalina", "https://v3.fal.media/files/dedication-1.mp3"],
+  ["Анна-Мария O'Brien", "https://v3.fal.media/files/dedication-2.mp3"],
+];
+
 const order = {
   draftId: "0123456789abcdef0123",
   story: "dino-valley",
@@ -65,6 +73,7 @@ const order = {
   avatarRef: "https://v3.fal.media/files/a.jpg",
   // One per story scene, in order; the second one failed in the preview ("": production paints it).
   sceneRefs: getStory("dino-valley")!.scenes.map((_, i) => (i === 1 ? "" : `https://v3.fal.media/files/s${i}.jpg`)),
+  nameCheck: { saying: SAYING, dedication: DEDICATION, recordingRef: RECORDINGS[0][1] },
 };
 
 const OPEN = {
@@ -87,6 +96,10 @@ async function route(env: Record<string, string>) {
   vi.resetModules();
   for (const [k, v] of Object.entries(env)) vi.stubEnv(k, v);
   (await import("@/lib/kv")).setKvForTests(new MemoryKv());
+  const { rememberRecording } = await import("@/lib/name-recording");
+  for (const [name, ref] of RECORDINGS) {
+    await rememberRecording(ref, { draft: order.draftId, name, saying: SAYING, dedication: DEDICATION, voice: "George", lang: "en" }, Date.UTC(2026, 11, 14, 7));
+  }
   return {
     POST: (await import("@/app/api/checkout/route")).POST,
     orders: await import("@/lib/orders"),
@@ -159,9 +172,47 @@ describe("checkout when open (tasks 03, 04)", () => {
     expect(opts.idempotencyKey).toBe(`checkout:${body.orderId}:1`);
   });
 
+  it("takes payment only for the name the family heard and confirmed, and keeps that recording with the order (task 12)", async () => {
+    const { POST, orders } = await route(OPEN);
+    const refused = async (body: unknown) => {
+      const r = await POST(post(body));
+      return [r.status, (await r.json()).code];
+    };
+    const noCheck: Partial<typeof order> = { ...order };
+    delete noCheck.nameCheck;
+    expect((await POST(post(noCheck))).status).toBe(400); // an old page that never asked
+    // A recording that says something else than the order: another spelling, another dedication, another name,
+    // another preview, or one this server never made.
+    expect(await refused({ ...order, nameCheck: { ...order.nameCheck, saying: "ZOR-bah" } })).toEqual([400, "name_check"]);
+    expect(await refused({ ...order, nameCheck: { ...order.nameCheck, dedication: "For Zorbalina." } })).toEqual([400, "name_check"]);
+    expect(await refused({ ...order, childName: "Zorba" })).toEqual([400, "name_check"]);
+    expect(await refused({ ...order, draftId: "fedcba9876543210fedc" })).toEqual([400, "name_check"]);
+    expect(await refused({ ...order, nameCheck: { ...order.nameCheck, recordingRef: "https://v3.fal.media/files/other.mp3" } })).toEqual([400, "name_check"]);
+    // Words that can't be a spelling or a line of the movie.
+    expect(await refused({ ...order, nameCheck: { ...order.nameCheck, saying: "Zor<b>" } })).toEqual([400, "name_check"]);
+    expect(await refused({ ...order, nameCheck: { ...order.nameCheck, dedication: "Visit www.example.com" } })).toEqual([400, "name_check"]);
+    expect(create).not.toHaveBeenCalled();
+
+    // Phone punctuation is normalized the same way the recording was made.
+    const ok = await POST(post({ ...order, nameCheck: { ...order.nameCheck, dedication: DEDICATION.replace("is", "is ") + " " } }));
+    expect(ok.status).toBe(200);
+    const saved = (await orders.getOrder((await ok.json()).orderId))!;
+    expect(saved.nameCheck).toMatchObject({
+      saying: SAYING,
+      dedication: DEDICATION,
+      recordingRef: RECORDINGS[0][1],
+      voice: "George",
+      lang: "en",
+      heardAt: "2026-12-14T07:00:00.000Z",
+    });
+    expect(Date.parse(saved.nameCheck!.confirmedAt)).toBeGreaterThan(Date.parse(saved.nameCheck!.heardAt));
+    const sent = JSON.stringify(create.mock.calls[0]);
+    for (const secret of ["ZOR-ba", "with love", "dedication-1"]) expect(sent).not.toContain(secret);
+  });
+
   it("stores a phone-typed name in its clean form, never sends it to Stripe or a URL, and refuses a non-name (Q02)", async () => {
     const { POST, orders } = await route(OPEN);
-    const r = await POST(post({ ...order, childName: "  Анна-Мария  O’Brien " }));
+    const r = await POST(post({ ...order, childName: "  Анна-Мария  O’Brien ", nameCheck: { ...order.nameCheck, recordingRef: RECORDINGS[1][1] } }));
     expect(r.status).toBe(200);
     const { orderId, url } = await r.json();
     expect((await orders.getOrder(orderId))!.childName).toBe("Анна-Мария O'Brien");

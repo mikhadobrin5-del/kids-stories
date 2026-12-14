@@ -1,6 +1,6 @@
 import "server-only";
-import { trackStage } from "@/lib/analytics";
-import { PAID, type Order, updateOrder, withEmail } from "@/lib/orders";
+import { trackFixDelivered, trackStage } from "@/lib/analytics";
+import { type Fix, PAID, type Order, updateOrder, withEmail } from "@/lib/orders";
 import { deliveryLink } from "@/lib/privacy";
 
 // Task 07: getting the finished movie to the family, and telling them when it is late.
@@ -12,18 +12,23 @@ export const LINK_RESENDS_PER_DAY = 3;
 /**
  * The team delivers the approved movie: the family's private link (created if needed), the "ready" email for this
  * version, status "delivered". Delivering a fixed version (after a redo and a new approval) sends "updated movie".
- * Idempotent: delivering the same version again sends nothing.
+ * Idempotent: delivering the same version again sends nothing. Delivering closes the open fixes (task 12): the time
+ * from the team's redo to the family having the fixed movie is counted per fix.
  */
 export async function deliverMovie(orderId: string): Promise<{ ok: true; token: string } | { ok: false; error: string }> {
   const token = await deliveryLink(orderId);
   if (!token) return { ok: false, error: "The movie isn't approved yet (or the order's data was erased)." };
   const at = new Date().toISOString();
+  let closed: Fix[] = [];
   const r = await updateOrder(orderId, (o) => {
+    closed = [];
     const version = o.production?.approved?.version;
     if (o.erasedAt || !version || o.status !== "ready") return null;
+    closed = (o.fixes ?? []).filter((f) => !f.deliveredAt);
     return {
       ...o,
       status: "delivered",
+      ...(o.fixes ? { fixes: o.fixes.map((f) => (f.deliveredAt ? f : { ...f, deliveredAt: at })) } : {}),
       deliveredAt: o.deliveredAt ?? at,
       outbox: withEmail(o, "customer-delivered", `customer-delivered:v${version}`),
       history: [...o.history, { at, status: "delivered", note: `master v${version} delivered to the family` }],
@@ -31,7 +36,11 @@ export async function deliverMovie(orderId: string): Promise<{ ok: true; token: 
   });
   if (!r) return { ok: false, error: "No such order." };
   if (!r.changed && r.order.status !== "delivered") return { ok: false, error: `The order is "${r.order.status}", not ready.` };
-  if (r.changed) await trackStage("delivered", r.order.draftId, r.order.stripe.livemode ? "live" : "test");
+  if (r.changed) {
+    const mode = r.order.stripe.livemode ? "live" : "test";
+    await trackStage("delivered", r.order.draftId, mode);
+    for (const f of closed) await trackFixDelivered(f.id, Date.parse(at) - Date.parse(f.at), Date.parse(at), mode);
+  }
   return { ok: true, token };
 }
 

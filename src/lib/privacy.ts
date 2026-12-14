@@ -26,6 +26,7 @@ export function orderRefs(o: Order): string[] {
     ...o.photoRefs,
     o.avatarRef,
     ...o.sceneRefs,
+    o.nameCheck?.recordingRef ?? "",
     ...(p ? [...p.shots.flatMap((s) => [s.still, s.paint?.ref ?? "", s.clip.ref, s.line.ref]), p.master.ref, p.approved?.ref ?? ""] : []),
   ];
   return [...new Set(refs.filter(Boolean))];
@@ -56,10 +57,13 @@ export async function secureOrderFiles(orderId: string): Promise<void> {
   };
   // Every copy settles before anything else happens: when one fails (say its source was erased under it), another
   // may still be in flight, and a clean-up that ran before it lands would leave its file behind.
+  const recording = o.nameCheck?.recordingRef ?? "";
   const settled = await Promise.allSettled([
     ...o.photoRefs.map((r, i) => copyIntoOrder(o.id, `photo-${i + 1}`, r)),
     o.avatarRef ? copyIntoOrder(o.id, "portrait", o.avatarRef) : "",
     ...o.sceneRefs.map((r, i) => (r ? copyIntoOrder(o.id, `scene-${i + 1}`, r) : "")),
+    // Task 12: the dedication the family heard; the movie ends with this recording.
+    recording ? copyIntoOrder(o.id, "dedication", recording, "mp3") : "",
   ]);
   const failed = settled.find((x) => x.status === "rejected");
   if (failed) {
@@ -69,18 +73,21 @@ export async function secureOrderFiles(orderId: string): Promise<void> {
   const copies = settled.map((x) => (x as PromiseFulfilledResult<string>).value);
   const photos = copies.slice(0, o.photoRefs.length);
   const avatar = copies[o.photoRefs.length];
-  const scenes = copies.slice(o.photoRefs.length + 1);
+  const scenes = copies.slice(o.photoRefs.length + 1, o.photoRefs.length + 1 + o.sceneRefs.length);
+  const recordingCopy = copies[copies.length - 1];
+  const files = (x: Order) => JSON.stringify([x.photoRefs, x.avatarRef, x.sceneRefs, x.nameCheck?.recordingRef ?? ""]);
   const r = await updateOrder(orderId, (cur) =>
     // Only if nobody changed the files meanwhile (an unpaid order can still take new content), and never into an
     // order that was erased while we were copying.
-    !cur.erasedAt && JSON.stringify([cur.photoRefs, cur.avatarRef, cur.sceneRefs]) === JSON.stringify([o.photoRefs, o.avatarRef, o.sceneRefs])
+    !cur.erasedAt && files(cur) === files(o)
       ? {
           ...cur,
           photoRefs: photos,
           avatarRef: avatar,
           sceneRefs: scenes,
+          nameCheck: cur.nameCheck ? { ...cur.nameCheck, recordingRef: recordingCopy } : cur.nameCheck,
           // The preview originals stay for the family's preview page; an erase removes them too.
-          previewRefs: [...new Set([...(cur.previewRefs ?? []), ...o.photoRefs, o.avatarRef, ...o.sceneRefs])].filter(
+          previewRefs: [...new Set([...(cur.previewRefs ?? []), ...o.photoRefs, o.avatarRef, ...o.sceneRefs, recording])].filter(
             (x) => x && !isOrderRef(x),
           ),
           filesSecuredAt: new Date().toISOString(),
@@ -193,16 +200,20 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
       avatarRef: "",
       sceneRefs: [],
       previewRefs: [],
+      // The spelling of the name and the dedication are the family's words too; the recording says them.
+      nameCheck: null,
       eraseQueue: [...new Set([...(cur.eraseQueue ?? []), ...refs.filter((r) => r.startsWith("b2:"))])],
       // The pending attempt holds the session's exact parameters, the parent's email among them.
       stripe: { ...cur.stripe, sessionId: "", sessionUrl: "", expiresAt: 0, pending: null },
       production: cur.production
         ? {
             ...cur.production,
+            // `spoken` (the name for the ear) goes with the line; the shot keeps only its state.
             shots: cur.production.shots.map((s) => ({
               ...s,
               still: "",
               text: "",
+              spoken: undefined,
               paint: s.paint ? { ...s.paint, ref: "", status: s.paint.status === "done" ? "done" : "manual" } : s.paint,
               clip: { ...s.clip, ref: "", status: s.clip.status === "done" ? "done" : "manual" },
               line: { ...s.line, ref: "", status: s.line.status === "done" ? "done" : "manual" },

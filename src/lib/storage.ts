@@ -98,10 +98,10 @@ export async function toUrl(ref: string, seconds = 3600, downloadAs?: string): P
  * Copies a file into a paid order's folder (orders/<order id>/<name>.<ext>), so it outlives the 31-day preview
  * lifecycle and is removed with the order. Inside B2 it is a server-side copy. Without B2 the reference is kept.
  */
-export async function copyIntoOrder(orderId: string, name: string, ref: string): Promise<string> {
+export async function copyIntoOrder(orderId: string, name: string, ref: string, fallback: "jpg" | "mp3" = "jpg"): Promise<string> {
   const store = b2();
   if (!store || isOrderRef(ref)) return ref;
-  const ext = ref.startsWith("b2:") ? (ref.split(".").pop() as "jpg") : extFromUrl(ref, "jpg");
+  const ext = ref.startsWith("b2:") ? (ref.split(".").pop() as "jpg") : extFromUrl(ref, fallback);
   if (!ref.startsWith("b2:")) return keepOrderFile(orderId, name, ref, ext);
   const key = `orders/${orderId}/${name}.${ext}`;
   if (!ORDER_KEY.test(key)) throw new Error(`bad order file name: ${key}`);
@@ -150,8 +150,8 @@ export async function eraseStored(refs: string[], prefix?: string, jobIds: strin
   return removed;
 }
 
-export function extFromUrl(url: string, fallback: "jpg" | "mp4"): "jpg" | "png" | "webp" | "mp4" {
-  const m = /\.(jpg|jpeg|png|webp|mp4)(?:$|\?)/i.exec(new URL(url).pathname);
+export function extFromUrl(url: string, fallback: "jpg" | "mp4" | "mp3"): "jpg" | "png" | "webp" | "mp4" | "mp3" {
+  const m = /\.(jpg|jpeg|png|webp|mp4|mp3)(?:$|\?)/i.exec(new URL(url).pathname);
   const e = m?.[1].toLowerCase();
-  return e === "jpeg" ? "jpg" : ((e as "jpg" | "png" | "webp" | "mp4") ?? fallback);
+  return e === "jpeg" ? "jpg" : ((e as "jpg" | "png" | "webp" | "mp4" | "mp3") ?? fallback);
 }

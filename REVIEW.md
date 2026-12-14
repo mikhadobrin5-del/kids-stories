@@ -15,6 +15,46 @@
 
 Автотесты не ходят в сеть: ключи провайдеров в `vitest.config.mts` пустые, платные вызовы замоканы.
 
+## Задача 12 — имя и посвящение до оплаты (14.12.2026)
+
+Статус: `IMPLEMENTED`, ждёт ревью Codex.
+
+| Что | Файлы | Тест | Результат |
+| --- | --- | --- | --- |
+| Написание имени для диктора, посвящение, подстановка имени целым словом | `src/lib/voice-check.ts` | `tests/unit/voice-check.test.ts` | проходит |
+| Прослушивание: голос и настройки фильма, бюджет, повтор после обрыва, удалённое превью, отказ на кривой ввод | `src/app/api/preview/voice-check/route.ts`, `src/lib/guard.ts` | `tests/routes/name-check.test.ts` | проходит |
+| Касса берёт только прослушанную запись этого превью, имени, написания и посвящения; в Stripe ничего из этого не уходит | `src/lib/name-recording.ts`, `src/app/api/checkout/route.ts`, `src/lib/orders.ts` | `tests/routes/checkout.test.ts` («takes payment only for the name the family heard…») | проходит |
+| Запись копируется в заказ, фильм кончается этой копией, стирание удаляет её и написание | `src/lib/privacy.ts`, `src/lib/storage.ts` | `tests/unit/privacy.test.ts` («keeps the name recording…») | проходит |
+| Фильм: строки с именем в написании семьи, кадр `outro` 5/10 с, та же запись при совпадении голоса, иначе новое чтение; дорисовка последней сцены; сборка, QC и субтитры с разной длиной кадров; новое написание, удлинившее посвящение, переснимает кадр на 10 с | `src/lib/production.ts`, `src/lib/ai.ts` (`outroClipPrompt`) | `tests/unit/name-in-movie.test.ts` | проходит |
+| Стол заказов: причина у «Redo», новое написание (все строки с именем заново, кадр с посвящением тоже), исправления и время на повтор при доставке | `src/lib/production.ts` (`redo`, `changeSaying`), `src/lib/delivery.ts`, `src/app/api/studio/orders/route.ts`, `src/components/OrderDesk.tsx`, `src/lib/fix-reasons.ts` | `tests/unit/name-in-movie.test.ts`, `tests/routes/name-check.test.ts` | проходит |
+| Метрики имени и исправлений | `src/lib/analytics.ts`, `src/app/api/events/route.ts` (`name_confirmed`) | `tests/routes/name-check.test.ts` | проходит |
+| Удаление превью забирает запись, «Start over» сбрасывает прослушивание | `src/lib/draft-id.ts` | `tests/unit/draft-id.test.ts` | проходит |
+
+Проверка в Chromium (`next start`, продажа открыта тестовыми переменными, озвучка и касса перехвачены, денег не
+тратилось), окна 320×640, 390×844, 1280×900:
+
+| Шаг | Результат |
+| --- | --- |
+| До прослушивания | Кнопка оплаты закрыта: «Hear Max's name first ↑»; строка по умолчанию «This movie is for Max, with love from Dad.» |
+| «▶ Hear Max's name» с написанием `MAHKS` | Запрос `{name, saying: "MAHKS", dedication, again: false}` с `X-Draft` и `X-Request-Key`; запись играет сама один раз |
+| «▶ Play it again» | Новых запросов нет |
+| «✓ Sounds right» | Событие `name_confirmed` с временем; кнопка «Secure checkout · US$39 →»; в кассу ушло `nameCheck: {saying, dedication, recordingRef}` |
+| Изменение строки | Подтверждение снято, оплата закрыта; новое прослушивание с `again: true` |
+| Касса ответила `name_check` | Сообщение «Please listen to the name again.», прослушивание сброшено, оплата закрыта |
+| Написание `M4X` | Подсказка без запроса к серверу |
+| Перезагрузка | Своя строка и написание на месте; восстановленная запись сама не играет |
+| Первый шаг | «Unusual name? Tell us how to say it» свёрнуто, после ввода сохраняется в черновике |
+
+Горизонтальной прокрутки нет ни в одном окне.
+
+```
+npm run check      → 0 ошибок линтера и типов; Test Files 38 passed (38), Tests 324 passed (324)
+npx next build     → успешно
+```
+
+Откат: `git revert` коммита задачи 12. Заказы, оформленные с `nameCheck`, после отката производятся по-старому
+(поле просто не читается).
+
 ## Задача 11 — ревью Codex, круг 3 (14.12.2026): замечаний нет
 
 Круг на `112eb86`: «Didn't find any major issues». Задача 11 переведена в `VERIFIED (код)`. Сам тест включается

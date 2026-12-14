@@ -31,7 +31,10 @@ export default function Privacy() {
       <ul>
         <li>
           <strong>About the child:</strong> first name, age, your relationship to the child, and one to four
-          photos. Please don&apos;t send anything else about the child.
+          photos. If you like, how the name is pronounced and the movie&apos;s last line (the dedication). When you
+          listen to the name before ordering, the narrator&apos;s short recording of that line is kept with your preview,
+          and with your order if you buy, because the movie ends with it. Please don&apos;t send anything else about the
+          child.
         </li>
         <li>
           <strong>About you:</strong> your email address, and the details you choose to send us when you contact us.

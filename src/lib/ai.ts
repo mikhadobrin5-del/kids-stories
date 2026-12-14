@@ -174,6 +174,20 @@ export function clipPrompt(scene: string, look: Look = "real", age: number | nul
   );
 }
 
+/**
+ * The movie's last shot (task 12): the final scene settles while the dedication is read. Calm on purpose: no waving,
+ * grins or turned heads, the moments where the face drifts most (likeness test, Dec 2026).
+ */
+export function outroClipPrompt(scene: string, look: Look = "real", age: number | null = null): string {
+  return (
+    `Slow, gentle cinematic camera pull-back. ${scene}. The story settles into a calm, warm ending: the hero stays ` +
+    "still and looks softly toward the camera with a calm, gentle expression; only soft ambient motion around them. " +
+    "Keep the hero's face exactly the same throughout. " +
+    (age !== null ? `The hero is ${ageLabel(age)} old: keep their age, size and proportions; they must not grow older. ` : "") +
+    (look === "real" ? "Live-action family film look." : "3D animated family film look.")
+  );
+}
+
 export function firstVideoUrl(data: unknown): string | null {
   const d = data as { video?: { url?: string } };
   return d?.video?.url ?? null;

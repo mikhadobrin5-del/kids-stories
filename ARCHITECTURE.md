@@ -42,11 +42,12 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | Path | Does | Budget pot · reserved | Limit (per IP per hour) |
 | --- | --- | --- | --- |
 | `/api/upload` | Stores one photo (the browser already cropped, turned and re-encoded it: ≤1600 px JPEG). Checks the type by its bytes and strips EXIF/XMP/comments (`src/lib/image-meta.ts`); counts accepted and refused photos per device | — | upload 20 |
-| `/api/events` | Anonymous events from the browser: the photo step's `started`, `rejected` (reason `heic`/`unreadable`), `heic` (converted); `visit` (the frames test, task 11: a session opened a story's form; its random id is only hashed). Nothing else is accepted | — | events 120 |
+| `/api/events` | Anonymous events from the browser: the photo step's `started`, `rejected` (reason `heic`/`unreadable`), `heic` (converted); `visit` (the frames test, task 11: a session opened a story's form; its random id is only hashed); `name_confirmed` (task 12: "Sounds right", with the milliseconds since the first listen, per X-Draft). Nothing else is accepted | — | events 120 |
 | `/api/preview/avatar` | Submits the hero portrait job; `count` 2–4 variants is a studio tool | free 4¢ · studio 4¢ × count | avatar 10 / portraits 6 |
 | `/api/preview/scenes` | Submits all story scenes, one scene (`only`) or the poster (`poster`, studio) | free 4¢ × scenes · studio 4¢ | scenes 10 / repaint 30 |
 | `/api/preview/check` | Face check of a painted scene against the photos (vision LLM, 0–10) | free 1¢ | check 80 |
 | `/api/preview/clip` | Animates one frame: 5 s teaser, or 10 s studio shot (`long`) | free 21¢ · studio 42¢ | clip 4 / film 16 |
+| `/api/preview/voice-check` | Task 12: reads the movie's last line with the child's name, in the family's spelling, in the movie's voice; the recording belongs to the preview (X-Draft required) and checkout accepts only it | free 2¢ | voicecheck 20 |
 | `/api/job` (GET) | Polls a fal job; on completion copies the result into storage | — | — |
 | `/api/media` (GET) | Same-origin address for generated media (images proxied, video/audio redirected to a signed URL). Never serves `photos/` | — | — |
 | `/api/studio/voice` | Narrates every scene with the child's name (EN or RU) | studio 2¢ × lines | voice 12 |
@@ -55,7 +56,7 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/studio/login` | Checks `STUDIO_KEY`, sets the httpOnly studio cookie for 30 days | — | studioLogin 10 |
 | `/api/checkout` | Creates or resumes the order for this draft and its Checkout Session, only while sales are open (else 503) | — | checkout 30 |
 | `/api/stripe/webhook` | Verifies, de-duplicates and applies Checkout events to the order (see "Orders and payments") | — | — |
-| `/api/studio/orders` | `GET` paid orders (`?view=all` every checkout, `?offset=` pages of 100) / `?id=` one order with signed file links; `POST` start, tick, redo, resume, approve, link, deliver, revoke, refund, erase (studio key required) | production cap | api 300 |
+| `/api/studio/orders` | `GET` paid orders (`?view=all` every checkout, `?offset=` pages of 100) / `?id=` one order with signed file links; `POST` start, tick, redo (with a `reason`), saying (a new spelling of the name), resume, approve, link, deliver, revoke, refund, erase (studio key required) | production cap | api 300 |
 | `/api/production/hook` | fal webhook for production jobs: signed per order, only nudges the worker | — | worker 600 |
 | `/api/cron` | `GET`, daily (vercel.json, `CRON_SECRET`): walks every paid order, advances production, retries owed emails | — | worker 600 |
 | `/api/watch` (GET) | `?t=<token>`: 302 to a 10-minute signed address of the approved movie (`&download=1` as a file); 404 once revoked or erased | — | — |
@@ -133,6 +134,16 @@ The draft key is `tmm:draft:<story slug>` (version 3), kept 7 days. Up to 3 full
   spaces) and accepts letters of any alphabet with spaces, hyphens, apostrophes and periods, up to 40 characters.
   The form, the studio narrator and checkout use the same rule. The name is never in a URL, an email subject, Stripe
   data or analytics.
+
+- **The name before paying (task 12, `src/lib/voice-check.ts`)**: the order card has "Hear how the movie says Max":
+  the movie's last line (the dedication; by default "This movie is for Max, with love from <relationship>.") and an
+  optional spelling for the ear ("Maya → MY-uh"; also folded away on the first step). `POST /api/preview/voice-check`
+  (X-Draft required, `guard`, `voicecheck` limit, one voice line from the free pot, replayable) reads it with the
+  movie's narrator and settings (`spoken()` puts the spelling wherever the name stands as a word), stores it under the
+  preview (`noteServerJob`, so deleting the preview deletes it) and notes a hash of what it says
+  (`name-rec:<sha256 of the ref>`, 31 days, `src/lib/name-recording.ts`). "Sounds right" is kept on the draft
+  (`voiceCheck`), and any change to the name, spelling or line un-confirms it. Checkout requires `nameCheck` and
+  accepts only a recording that says exactly that, for that preview and name (code `name_check` otherwise).
 
 **Gap 05:** the "studio cut" of the whole movie is assembled in the team's browser. There is no server-side job queue,
 no retry policy, no per-run cost record and no server-rendered MP4.
@@ -364,10 +375,23 @@ order desk "Approve" ─▶ ready ─▶ delivery (task 07)          "Redo clip/
   step, so they can't name a claim): if putting it on the order still
   loses, the next pass adopts the job from there instead of paying for it again. Load test on stubs:
   `tests/unit/load.test.ts` (1, 5 and 20 orders; a storm of 40 workers per order).
-- **Costs**: every submission is a run with its estimated cost (still $0.04, clip $0.42, line $0.02, master $0.05); refused
+- **Costs**: every submission is a run with its estimated cost (still $0.04, clip $0.42, a 5-second outro clip $0.21, line $0.02, master $0.05); refused
   submissions are not charged. Past `PRODUCTION_CAP_USD` (default $8 per order) nothing is submitted without a person.
   fal calls carry tags `kind`, `order` (opaque id) and `env`, so fal's usage page shows the real bill per order.
-- **Master**: clips back to back (10 s each), each line 0.5 s into its shot, the story's pinned soundtrack under all.
+- **The family's name and dedication (task 12)**: `order.nameCheck` holds the spelling for the ear, the dedication, the
+  confirmed recording (copied to `orders/<id>/dedication.mp3` with the other files), its voice and language, and when
+  it was heard and confirmed. Every line says the name in that spelling (`shot.spoken`; `shot.text` keeps the name as
+  typed for captions). The last shot, `outro`, animates the story's last scene (`from`; it waits for that scene when
+  it is still being painted) for 5 s, or 10 s when the dedication is over 55 characters, with a calm pull-back prompt
+  (`outroClipPrompt`); its line is the confirmed recording itself when the movie's voice and language are the ones it
+  was heard in, otherwise the same words read again. Orders from before task 12 have no outro.
+- **Fixes (task 12)**: every desk "Redo" names a reason (`src/lib/fix-reasons.ts`: name, face, story, sound, other);
+  "Fix how the name is said" (`changeSaying`) sets a new spelling and reads every line with the name again (the outro
+  too) as a name fix. Redos with the same reason before the next delivery are one fix (`order.fixes`); delivering the
+  fixed movie closes it. Counters: `fixes:<reason>` once per fix, `fixes_done` and `fix_ms` once per delivered fix;
+  `name:heard|changed|confirmed` once per funnel, `name:changes`, `name:confirm_ms` / `name:confirm_timed` (time from the
+  first listen to "Sounds right", sent as the anonymous `name_confirmed` event).
+- **Master**: clips back to back (10 s each, the outro 5 or 10 s), each line 0.5 s into its shot, the story's pinned soundtrack under all.
   Production doesn't start for a story without a pinned soundtrack (`music.url` in `stories.ts`).
   Automatic QC: MP4, H.264, AAC, length within 1.5 s, width ≥ 1024 px, sane frame rate. A person still watches it in
   Safari and Chrome before "Approve". Title and end cards are not in the server master yet (the browser studio cut has them).
