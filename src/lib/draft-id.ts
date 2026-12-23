@@ -16,6 +16,7 @@ export function startOverPatch() {
     faces: [] as never[],
     clip: { state: "idle" as const },
     shots: [] as never[],
+    trailers: [] as string[],
     // Everything else that points to the old preview's jobs and files, so deleting the new preview never
     // touches the old one (still open in another tab, maybe) (Codex review, stage 4).
     jobs: [] as string[],

@@ -92,6 +92,8 @@ type Draft = {
   jobs: string[];
   /** Paid requests whose answer hasn't arrived yet, by action: a retry sends the same key (Q03, see `keyed`). */
   pending?: Record<string, { key: string; sig: string }>;
+  /** Task 13: private links of the trailer videos our server made for this preview (newest last). */
+  trailers?: string[];
   /**
    * The frames test (task 11): which preview this draft shows (f3: portrait + 2 scenes and a question; f7: every
    * scene), and whether it counts in the test. Set when the preview is created; absent = f7, not counted.
@@ -402,6 +404,23 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         return r;
       },
     [update],
+  );
+
+  // Task 13: sends the trailer's layers and soundtrack; our server makes the video and answers with its private link.
+  const exportTrailer = useCallback(
+    async (form: FormData): Promise<string> => {
+      const plan = JSON.parse(String(form.get("plan") ?? "{}")) as object;
+      form.set("plan", JSON.stringify({ ...plan, story: story.slug }));
+      const headers: Record<string, string> = { "X-Request-Key": crypto.randomUUID() };
+      if (draftForRequests) headers["X-Draft"] = draftForRequests;
+      const r = await fetch("/api/trailer", { method: "POST", headers, body: form });
+      const data = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!r.ok || !data.url) throw new Error(data.error || "We couldn't start the video. Please try again.");
+      const url = data.url;
+      update((c) => ({ trailers: [...(c.trailers ?? []), url].slice(-5) }));
+      return url;
+    },
+    [story.slug, update],
   );
 
   const setPhotoList = (list: Photo[]) => {
@@ -1278,6 +1297,16 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
             <a href="#order" className="btn btn-ghost text-lg">
               Get the full movie
             </a>
+            {!!d.trailers?.length && (
+              <p className="text-sm text-muted sm:col-span-2">
+                Your trailer video{d.trailers.length > 1 ? "s" : ""}:{" "}
+                {d.trailers.map((u, i) => (
+                  <a key={u} href={u} target="_blank" rel="noopener" className="mr-2 font-bold text-accent underline">
+                    {d.trailers!.length > 1 ? `video ${i + 1}` : "open"}
+                  </a>
+                ))}
+              </p>
+            )}
           </div>
         </section>
 
@@ -1735,6 +1764,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
             question={show === "trailer" && hidden > 0 ? personalize(story.question, childName) : undefined}
             music={story.music?.url || d.music || undefined}
             lang={narration?.lang ?? "en"}
+            onExport={show === "trailer" ? exportTrailer : undefined}
             onClose={() => setShow("")}
           />
         )}
