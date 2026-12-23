@@ -51,6 +51,8 @@ export const STORIES: Story[] = [
     tagline: "A clockwork owl, a stopped town clock, and the most magical countdown of the year.",
     world: "a magical New Year's Eve in a snowy town",
     cover: "🎆",
+    // Painted 2026-12-23 on Preview from the reference child (fal keeps it 30 days: copy into B2 once configured).
+    image: "https://v3b.fal.media/files/b/0ab785a1/kw6ZONPX4_aPjSPQ6Mdef_zeF40LQ2.jpg",
     poster:
       "outdoors on a snowy New Year's Eve night: the child stands in a festive town square in front of a tall old clock tower whose hands point almost to twelve, a small golden clockwork owl perched on their mittened hand, garlands of warm lights, gentle snowfall and the first fireworks high in the dark blue sky; the child's face is evenly lit by warm lantern light, calm and toward the camera",
     theme: "from-indigo-700 via-violet-600 to-amber-500",
