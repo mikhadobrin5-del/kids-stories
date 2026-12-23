@@ -240,7 +240,8 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
   await kv().del(DRAFT(o.draftId, o.offer));
   if (o.delivery?.token) await kv().del(TOKEN(o.delivery.token));
   // A pack or gift code keeps its movies, but no reminder goes to the erased address (tasks 14–15).
-  if (o.credit) await forgetCreditEmail(o.credit.code).catch((e) => console.error(`order ${o.id}: code email`, e));
+  for (const code of o.credit ? [o.credit.code, o.credit.next?.code ?? ""].filter(Boolean) : [])
+    await forgetCreditEmail(code).catch((e) => console.error(`order ${o.id}: code email`, e));
   // "Find my order" no longer knows the address (a leftover entry is also dropped by the next lookup).
   await unindexOrderEmail(o.id, emailWas).catch((e) => console.error(`order ${o.id}: email index`, e));
 

@@ -25,6 +25,8 @@ export type Credit = {
   expiresAt: string;
   remindedAt: string | null;
   revokedAt: string | null;
+  /** Set when a replacement revoked it: the code that carries on (a retried replacement finishes issuing it). */
+  replacedBy?: string;
   livemode: boolean | null;
 };
 
@@ -132,14 +134,18 @@ export async function revokeCredit(code: string, now = new Date()): Promise<bool
 
 /**
  * A lost gift card: the old code stops at once and a new code carries what was left. The old one is revoked first,
- * so a use racing the swap either lands before it (and is carried over) or is refused.
+ * so a use racing the swap either lands before it (and is carried over) or is refused. Resumable: a retry with the
+ * same new code (after a storage failure) finishes issuing it; a code revoked for another reason (a refund) is never
+ * carried over.
  */
 export async function replaceCode(oldCode: string, newCode_: string, now = new Date()): Promise<Credit | null> {
-  const r = await edit(oldCode, (c) => (c.revokedAt ? null : { ...c, revokedAt: now.toISOString() }));
-  if (!r?.changed) return null;
-  const fresh: Credit = { ...r.credit, revokedAt: null };
+  await edit(oldCode, (c) => (c.revokedAt ? null : { ...c, revokedAt: now.toISOString(), replacedBy: newCode_ }));
+  const old = await creditFor(oldCode);
+  if (!old || old.replacedBy !== newCode_) return null;
+  const fresh: Credit = { ...old, revokedAt: null };
+  delete fresh.replacedBy;
   await issueCredit(newCode_, fresh);
-  return fresh;
+  return (await creditFor(newCode_)) ?? fresh;
 }
 
 /** The buyer asked us to erase their data: no reminder will be sent (the movies they paid for stay usable). */

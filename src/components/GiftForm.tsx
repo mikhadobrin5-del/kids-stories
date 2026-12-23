@@ -34,12 +34,24 @@ export default function GiftForm({ priceLabel }: { priceLabel: string }) {
     setBusy(true);
     setError("");
     try {
-      const r = await fetch("/api/gift/checkout", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ giftId: giftId(), from, to, message, email }),
-      });
-      const body = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
+      const send = () =>
+        fetch("/api/gift/checkout", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ giftId: giftId(), from, to, message, email }),
+        });
+      let r = await send();
+      let body = (await r.json().catch(() => ({}))) as { url?: string; error?: string; code?: string };
+      if (body.code === "new_gift") {
+        // The gift this tab bought before is paid: this is a new one, with a new id.
+        try {
+          sessionStorage.removeItem(ID_KEY);
+        } catch {
+          /* no storage: giftId() makes a new one anyway */
+        }
+        r = await send();
+        body = (await r.json().catch(() => ({}))) as typeof body;
+      }
       if (!r.ok || !body.url) throw new Error(body.error || "Checkout is unavailable right now. Please try again.");
       window.location.href = body.url;
     } catch (err) {

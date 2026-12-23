@@ -36,6 +36,8 @@ export async function POST(request: Request) {
       },
       CONSENT_VERSION,
     );
+    // This tab's id already bought a gift (or its payment is on its way): the browser starts a new purchase.
+    if (order.status !== "checkout" && order.status !== "payment_failed") return Response.json({ error: "Please try again.", code: "new_gift" }, { status: 409 });
     return Response.json(await openSession(order, siteUrl(request)));
   } catch (e) {
     console.error("gift checkout failed", e);

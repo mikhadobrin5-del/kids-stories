@@ -176,7 +176,8 @@ export type Order = OrderContent & {
    * Tasks 14–15: the code this purchase bought (a pack's two more movies, or a gift), issued when it is paid. A gift
    * also has its card's QR link token and the buyer's private key for replacing a lost card.
    */
-  credit?: { code: string; card?: string; manage?: string } | null;
+  /** Tasks 14–15: the pack's or gift's code; `next` is a gift card replacement under way (resumed by a retry). */
+  credit?: { code: string; card?: string; manage?: string; next?: { code: string; card: string } | null } | null;
   /** The code that paid for this movie instead of a card payment (its first letters only, for the desk). */
   paidWith?: string | null;
   history: { at: string; status: OrderStatus; note: string }[];

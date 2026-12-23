@@ -263,6 +263,33 @@ describe("a gift (task 15)", () => {
     expect(now.code).not.toBe(code);
     expect(await credits.spendCredit(code, "o1")).toBe("revoked");
     expect((await GET(new Request(`https://site.test/api/gift/card?t=${now.card}`))).status).toBe(200);
+
+    // The same tab buys a second gift: its old id belongs to a paid order, so the browser is told to start anew.
+    const again = await buy(post("/api/gift/checkout", { giftId: "0f8e2c1a-6b7d-4e3f-9a10-2b3c4d5e6f70", email: "gran@site.test", from: "Grandma", to: "Mia", message: "" }));
+    expect(again.status).toBe(409);
+    expect(await again.json()).toMatchObject({ code: "new_gift" });
+  });
+
+  it("a replacement cut short by a storage failure is finished by a retry, with the same new code (Codex review)", async () => {
+    const { POST: buy } = await import("@/app/api/gift/checkout/route");
+    const { orderId } = (await (await buy(post("/api/gift/checkout", { giftId: "2f8e2c1a-6b7d-4e3f-9a10-2b3c4d5e6f70", email: "g@site.test", from: "A", to: "B", message: "" }))).json()) as { orderId: string };
+    await paid(orderId, 3900);
+    const { code: old, manage } = (await getOrder(orderId))!.credit!;
+    const { POST: replace } = await import("@/app/api/gift/replace/route");
+    const set = store.set.bind(store);
+    let fail = true;
+    vi.spyOn(store, "set").mockImplementation(async (k, v, o) => {
+      if (fail && k.startsWith("credit:") && o?.onlyIfAbsent) throw new Error("store down"); // issuing the new code fails
+      return set(k, v, o);
+    });
+    expect((await replace(post("/api/gift/replace", { k: manage }))).status).toBe(502);
+    const next = (await getOrder(orderId))!.credit!.next!;
+    expect(await credits.spendCredit(old, "x")).toBe("revoked"); // the old code already stopped...
+    fail = false;
+    expect((await replace(post("/api/gift/replace", { k: manage }))).status).toBe(200); // ...and the retry finishes
+    const c = (await getOrder(orderId))!.credit!;
+    expect(c).toMatchObject({ code: next.code, card: next.card, next: null });
+    expect(credits.remaining((await credits.creditFor(next.code))!)).toBe(1);
   });
 });
 

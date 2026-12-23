@@ -100,7 +100,10 @@ async function refund(r: Stripe.Refund, livemode: boolean): Promise<Outcome> {
   if (!order) return ok({ ignored: "refund of an unknown payment" });
   const after = await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: pi, created: r.created, livemode });
   // A refunded pack or gift (tasks 14–15): the movies it had left can't be used any more.
-  if (after?.status === "refunded" && after.credit) await revokeCredit(after.credit.code);
+  if (after?.status === "refunded" && after.credit) {
+    await revokeCredit(after.credit.code);
+    if (after.credit.next) await revokeCredit(after.credit.next.code); // a card replacement under way
+  }
   runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
   return ok({ order: order.id, refund: r.status });
 }
