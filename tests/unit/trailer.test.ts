@@ -8,10 +8,15 @@ import { MemoryKv, setKvForTests } from "@/lib/kv";
 
 // Task 13: the free trailer as a video file made on our server. Storage is a map in memory; the render is real
 // (ffmpeg-static), on a tiny plan, so the test proves the MP4 really comes out.
-const { files, erased } = vi.hoisted(() => ({ files: new Map<string, Uint8Array>(), erased: [] as string[][] }));
+const { files, erased, hooks } = vi.hoisted(() => ({
+  files: new Map<string, Uint8Array>(),
+  erased: [] as string[][],
+  hooks: { beforeMp4: null as null | (() => Promise<void>), failErase: 0 },
+}));
 vi.mock("@/lib/storage", async (orig) => ({
   ...(await orig<typeof import("@/lib/storage")>()),
   storePreviewFile: async (id: string, ext: string, body: Uint8Array) => {
+    if (ext === "mp4" && hooks.beforeMp4) await hooks.beforeMp4();
     const ref = `b2:previews/${id}.${ext}`;
     files.set(ref, body);
     return ref;
@@ -19,6 +24,10 @@ vi.mock("@/lib/storage", async (orig) => ({
   toUrl: async (ref: string, _s?: number, as?: string) =>
     ref.startsWith("b2:") ? `https://files.test/${encodeURIComponent(ref)}${as ? `?as=${as}` : ""}` : ref,
   eraseStored: async (_refs: string[], _p?: string, ids: string[] = []) => {
+    if (hooks.failErase > 0) {
+      hooks.failErase--;
+      throw new Error("storage is down");
+    }
     erased.push(ids);
     return ids.length;
   },
@@ -27,7 +36,7 @@ vi.mock("next/server", async (orig) => ({ ...(await orig<typeof import("next/ser
 
 import { GET as fileOf } from "@/app/api/trailer/file/route";
 import { GET as status, POST as create } from "@/app/api/trailer/route";
-import { erasePreview } from "@/lib/privacy";
+import { erasePreview, finishPreviewErasures } from "@/lib/privacy";
 import { MAX_TRIES, PlanIn, namesIn, renderTrailer, sniff, trailerFor } from "@/lib/trailer";
 import { ffmpegArgs } from "@/lib/trailer-render";
 
@@ -181,6 +190,25 @@ describe("the trailer as a video file (task 13)", () => {
     expect((await status(get(`/api/trailer?t=${token}`))).status).toBe(404);
     expect((await fileOf(get(`/api/trailer/file?t=${token}`))).status).toBe(404);
     expect((await create(post(form()))).status).toBe(410);
+  }, 60_000);
+
+  it("a video stored just as the preview is deleted is removed; if that fails, the daily cron removes it (Codex review)", async () => {
+    const { token } = (await (await create(post(form()))).json()) as { token: string };
+    hooks.beforeMp4 = async () => {
+      await erasePreview([], [], DRAFT); // the family deletes the preview while the MP4 is being saved
+      hooks.failErase = 1; // and the storage fails on the late clean-up
+    };
+    try {
+      expect((await renderTrailer(token))?.status).not.toBe("done");
+    } finally {
+      hooks.beforeMp4 = null;
+    }
+    const mp4 = [...files.keys()].find((k) => k.endsWith(".mp4"))!;
+    const id = mp4.slice("b2:previews/".length, -".mp4".length);
+    const times = () => erased.flat().filter((x) => x === id).length;
+    expect(times()).toBe(1); // the deletion ran before the file existed; the late delete failed...
+    expect(await finishPreviewErasures()).toBeGreaterThan(0); // ...so the daily cron deletes it
+    expect(times()).toBe(2);
   }, 60_000);
 
   it("a render that fails is tried again by the next look, at most MAX_TRIES times", async () => {

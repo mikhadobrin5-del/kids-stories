@@ -35,7 +35,9 @@ export async function POST(request: Request) {
     const done = { orderId: order.id, url: `/success?order=${order.id}` };
     if (PAID.has(order.status) || order.status === "payment_pending") {
       // A repeat of this very request is answered as before; a movie paid by card isn't paid twice.
-      return order.paidWith === codeRef(code) ? Response.json(done) : Response.json({ error: "This movie is already paid for.", code: "paid" }, { status: 409 });
+      if (order.paidWith !== codeRef(code)) return Response.json({ error: "This movie is already paid for.", code: "paid" }, { status: 409 });
+      await finish(order.id, order.email); // a first try may have stopped after "paid": finish what it started
+      return Response.json(done);
     }
     // A card payment page this order may have open is closed first, so the movie can't also be paid by card.
     if (await closeCheckout(order)) return Response.json({ error: "A card payment for this movie is on its way. Please wait for its email.", code: "paying" }, { status: 409 });
@@ -58,15 +60,23 @@ export async function POST(request: Request) {
       await giveBackCredit(code, order.id);
       return Response.json({ error: "This movie can't be ordered right now. Please reload the page.", code: "state" }, { status: 409 });
     }
-    await indexPaidOrder(order.id);
-    await indexOrderEmail(order.id, order.email).catch((e) => console.error(`order ${order.id}: email index`, e));
-    after(async () => {
-      await secureOrderFiles(order.id).catch((e) => console.error(`order ${order.id}: securing files failed`, e));
-      await flushOutbox(order.id);
-    });
+    await finish(order.id, order.email);
     return Response.json(done);
   } catch (e) {
     console.error("code redeem failed", e);
     return Response.json({ error: "We couldn't use the code right now. Please try again." }, { status: 502 });
   }
+}
+
+/**
+ * After the "paid" change: list the order for the desk and the cron, index its email, copy its files and send its
+ * emails. Every step is idempotent, so a repeat of the request (after an error here) finishes the job.
+ */
+async function finish(orderId: string, email: string): Promise<void> {
+  await indexPaidOrder(orderId);
+  await indexOrderEmail(orderId, email).catch((e) => console.error(`order ${orderId}: email index`, e));
+  after(async () => {
+    await secureOrderFiles(orderId).catch((e) => console.error(`order ${orderId}: securing files failed`, e));
+    await flushOutbox(orderId);
+  });
 }

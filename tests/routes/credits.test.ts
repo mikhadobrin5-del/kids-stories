@@ -22,7 +22,7 @@ vi.mock("@/lib/stripe", async () => {
 });
 
 import * as credits from "@/lib/credits";
-import { getOrder, orderForDraft, updateOrder } from "@/lib/orders";
+import { getOrder, listOrderIds, orderForDraft, updateOrder } from "@/lib/orders";
 
 const SECRET = "whsec_test_secret";
 const signer = new Stripe("sk_test_x");
@@ -217,7 +217,10 @@ describe("a code pays for a preview's movie (tasks 14–15)", () => {
     expect(o.dueAt).not.toBeNull();
     expect(o.outbox.map((x) => x.kind)).toEqual(["studio-new-order", "customer-paid"]);
     expect(JSON.stringify(o)).not.toContain(code); // the order keeps a reference, not the code itself
-    expect((await POST(post("/api/credits/redeem", body(code)))).status).toBe(200); // the same request again
+    expect((await listOrderIds("paid")).ids).toEqual([orderId]);
+    await store.del("orders:paid"); // as if the first try failed right after "paid" (Codex review)
+    expect((await POST(post("/api/credits/redeem", body(code)))).status).toBe(200); // the same request again...
+    expect((await listOrderIds("paid")).ids).toEqual([orderId]); // ...finishes what the first one started
 
     const other = credits.newCode("gift");
     await credits.issueCredit(other, credit({ kind: "gift", movies: 1, used: [{ order: "x", at: "2026-12-02T00:00:00.000Z" }] }));

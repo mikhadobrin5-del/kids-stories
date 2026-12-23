@@ -5,8 +5,8 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
 import { kv } from "@/lib/kv";
-import { noteServerJob, previewDeleted } from "@/lib/privacy";
-import { eraseStored, isRef, storePreviewFile, toUrl } from "@/lib/storage";
+import { dropPreviewJob, noteServerJob, previewDeleted } from "@/lib/privacy";
+import { isRef, storePreviewFile, toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 import { FADE_MS, type Plan, type Segment, ffmpegArgs, runFfmpeg } from "@/lib/trailer-render";
 
@@ -128,7 +128,7 @@ export async function createTrailer(
   }
   // Checked after storing: a deletion either found the ids noted above, or this sees it and removes the files.
   if (await previewDeleted(draft)) {
-    await eraseStored([], undefined, ids).catch((e) => console.error("trailer: files of a deleted preview not removed", e));
+    for (const id of ids) await dropPreviewJob(id); // a failed delete is queued for the daily cron, never dropped
     return "deleted";
   }
   const at = (name: string) => stored.get(name)!;
@@ -196,7 +196,7 @@ export async function renderTrailer(token: string, now = Date.now()): Promise<Tr
     await noteServerJob(job.draft, id); // before it is stored: a deletion either finds it, or this sees the deletion
     const ref = await storePreviewFile(id, "mp4", new Uint8Array(await readFile(out)));
     if (await previewDeleted(job.draft)) {
-      await eraseStored([ref], undefined, [id]).catch((e) => console.error(`trailer ${token}: late file not deleted`, e));
+      await dropPreviewJob(id); // a failed delete is queued for the daily cron, never dropped
       return gone();
     }
     const done = await editJob(token, (j) => (j.status === "rendering" && j.at === now ? { ...j, status: "done", result: ref, files: [...j.files, id] } : null));
