@@ -3,7 +3,21 @@ import { FIX_REASONS, type FixReason } from "@/lib/fix-reasons";
 import { createHmac } from "node:crypto";
 import type Stripe from "stripe";
 import { type Incr, type Step, kv } from "@/lib/kv";
-import { ANON_ID, FRAMES_TEST, VARIANTS, type Variant, framesTestOn, isVariant, variantFor } from "@/lib/experiment";
+import {
+  ANON_ID,
+  FRAMES_TEST,
+  PACK_TEST,
+  PRICE_GROUPS,
+  type PriceGroup,
+  VARIANTS,
+  type Variant,
+  framesTestOn,
+  isPriceGroup,
+  isVariant,
+  priceGroupFor,
+  variantFor,
+} from "@/lib/experiment";
+import { PACK_PRICE_TEST } from "@/lib/offers";
 import { DRAFT_ID, getOrder, orderIdForPayment } from "@/lib/orders";
 import { stripe } from "@/lib/stripe";
 
@@ -108,6 +122,27 @@ const EXP_TTL = 400 * 24 * 3600;
 const GROUP = (draftId: string) => `funnel:${funnelId(draftId)}:variant`;
 const exp = (mode: Mode, v: Variant, metric: string, by: number): Incr => ({ key: `exp:${mode}:${FRAMES_TEST}:${v}:${metric}`, by, ttlSeconds: EXP_TTL });
 
+// The pack's price test (task 14): the same kind of counters, per price group (`exp:<mode>:pack-price-v1:p6900:…`).
+// A preview funnel joins its group at its first checkout click (the price it was shown); every payment and refund
+// of the orders made from it counts there, singles included: the test compares money per visitor, not the pack alone.
+const PRICE_GROUP = (draftId: string) => `funnel:${funnelId(draftId)}:price`;
+const pexp = (mode: Mode, g: PriceGroup, metric: string, by: number): Incr => ({ key: `exp:${mode}:${PACK_TEST}:${g}:${metric}`, by, ttlSeconds: EXP_TTL });
+
+/** The price group a preview funnel is in, if any. */
+async function priceGroupOf(draftId: string): Promise<PriceGroup | null> {
+  if (!DRAFT_ID.test(draftId)) return null;
+  const g = await kv().get(PRICE_GROUP(draftId));
+  return isPriceGroup(g) ? g : null;
+}
+
+/** A checkout click of a funnel in the price test: joins its group once (counted as one checkout). */
+export function trackPriceCheckout(draftId: string, g: PriceGroup, mode: Mode): Promise<void> {
+  return safe("price checkout", async () => {
+    if (!DRAFT_ID.test(draftId)) return;
+    await kv().apply([{ once: { key: PRICE_GROUP(draftId), value: g, ttlSeconds: FUNNEL_TTL }, incr: [pexp(mode, g, "checkouts", 1)] }]);
+  });
+}
+
 function joinTest(draftId: string, v: Variant, mode: Mode): Step {
   return { once: { key: GROUP(draftId), value: v, ttlSeconds: FUNNEL_TTL }, incr: [exp(mode, v, "previews", 1)] };
 }
@@ -127,7 +162,13 @@ export async function groupOf(draftId: string): Promise<Variant | null> {
 /** A browser session opened a story's form while the test runs: counted once, in its own group. */
 export function trackVisit(anonId: string, mode = deploymentMode()): Promise<void> {
   return safe("visit", async () => {
-    if (!framesTestOn() || !ANON_ID.test(anonId)) return;
+    if (!ANON_ID.test(anonId)) return;
+    if (PACK_PRICE_TEST) {
+      const g = priceGroupFor(anonId);
+      const seenP = createHmac("sha256", process.env.ANALYTICS_SALT || "tmm-funnel").update(`${PACK_TEST}:${anonId.toLowerCase()}`).digest("base64url").slice(0, 16);
+      await kv().apply([{ once: { key: `exp:seen:${mode}:${PACK_TEST}:${seenP}`, value: "1", ttlSeconds: EXP_TTL }, incr: [pexp(mode, g, "visitors", 1)] }]);
+    }
+    if (!framesTestOn()) return;
     const v = variantFor(anonId);
     const seen = createHmac("sha256", process.env.ANALYTICS_SALT || "tmm-funnel").update(`${FRAMES_TEST}:${anonId.toLowerCase()}`).digest("base64url").slice(0, 16);
     await kv().apply([{ once: { key: `exp:seen:${mode}:${FRAMES_TEST}:${seen}`, value: "1", ttlSeconds: EXP_TTL }, incr: [exp(mode, v, "visitors", 1)] }]);
@@ -160,6 +201,28 @@ export type GroupNumbers = {
 };
 
 export type TestReport = { test: string; on: boolean; mode: Mode; groups: Record<Variant, GroupNumbers> };
+
+/** The pack's price test so far (task 14): money per visitor of each price group, after refunds and card fees. */
+export type PriceReport = {
+  test: string;
+  on: boolean;
+  mode: Mode;
+  groups: Record<PriceGroup, { visitors: number; checkouts: number; payments: number; paidCents: number; refunds: number; refundedCents: number; feeCents: number; netCents: number; per100Cents: number | null }>;
+};
+
+export async function priceReport(mode: Mode): Promise<PriceReport> {
+  const read = async (g: PriceGroup, m: string) => Number(await kv().get(`exp:${mode}:${PACK_TEST}:${g}:${m}`)) || 0;
+  const one = async (g: PriceGroup) => {
+    const [visitors, checkouts, payments, paidCents, refunds, refundedCents] = await Promise.all(
+      ["visitors", "checkouts", "payments", "paid_cents", "refunds", "refunded_cents"].map((m) => read(g, m)),
+    );
+    const feeCents = Math.round((paidCents * FEE_PERCENT) / 100) + payments * FEE_FIXED_CENTS;
+    const netCents = paidCents - refundedCents - feeCents;
+    return { visitors, checkouts, payments, paidCents, refunds, refundedCents, feeCents, netCents, per100Cents: visitors ? Math.round((netCents * 100) / visitors) : null };
+  };
+  const groups = Object.fromEntries(await Promise.all(PRICE_GROUPS.map(async (g) => [g, await one(g)] as const))) as PriceReport["groups"];
+  return { test: PACK_TEST, on: PACK_PRICE_TEST, mode, groups };
+}
 
 const GROUP_METRICS = ["visitors", "previews", "checkouts", "orders", "payments", "paid_cents", "refunds", "refunded_cents", "preview_cents", "production_cents"] as const;
 
@@ -290,6 +353,7 @@ export async function trackPayment(p: { session: string; draftId: string; amount
   // The frames test (task 11): every payment of a funnel in the test counts toward its group (the money, and the
   // card fee estimate), its first payment as one order. USD only: the contribution is in dollars.
   const group = p.currency === "usd" ? await groupOf(p.draftId) : null;
+  const pg = p.currency === "usd" ? await priceGroupOf(p.draftId) : null;
   await kv().apply([
     {
       once: { key: `counted:paid:${p.session}`, value: "1", ttlSeconds: TTL },
@@ -297,6 +361,7 @@ export async function trackPayment(p: { session: string; draftId: string; amount
         stat(p.mode, day, `paid:${p.currency}:cents`, p.amountCents),
         stat(p.mode, day, `paid:${p.currency}:count`, 1),
         ...(group ? [exp(p.mode, group, "paid_cents", p.amountCents), exp(p.mode, group, "payments", 1)] : []),
+        ...(pg ? [pexp(p.mode, pg, "paid_cents", p.amountCents), pexp(p.mode, pg, "payments", 1)] : []),
       ],
     },
     ...reach("paid", p.draftId, p.mode, p.at, [stat(p.mode, day, "paid_funnel_cost_cents", spent), ...(group ? [exp(p.mode, group, "orders", 1)] : [])]),
@@ -327,6 +392,7 @@ export async function trackRefund(r: { id: string; amountCents: number; currency
   const day = dayOf(r.at);
   const counted = { key: REFUND_MARK(r.id), value: "1" };
   const group = r.currency === "usd" ? await groupOf(r.draftId ?? "") : null; // the frames test (task 11)
+  const pg = r.currency === "usd" ? await priceGroupOf(r.draftId ?? "") : null; // the price test (task 14)
   await kv().apply([
     {
       once: { ...counted, ttlSeconds: TTL },
@@ -334,6 +400,7 @@ export async function trackRefund(r: { id: string; amountCents: number; currency
         stat(r.mode, day, `refunded:${r.currency}:cents`, r.amountCents),
         stat(r.mode, day, `refunded:${r.currency}:count`, 1),
         ...(group ? [exp(r.mode, group, "refunded_cents", r.amountCents), exp(r.mode, group, "refunds", 1)] : []),
+        ...(pg ? [pexp(r.mode, pg, "refunded_cents", r.amountCents), pexp(r.mode, pg, "refunds", 1)] : []),
       ],
     },
     // The funnel reaches "refunded" only with a refund that counts.
@@ -349,6 +416,7 @@ export async function trackRefund(r: { id: string; amountCents: number; currency
 export async function trackRefundFailed(r: { id: string; amountCents: number; currency: string; at: number; mode: Mode; draftId?: string }): Promise<void> {
   const day = dayOf(r.at);
   const group = r.currency === "usd" ? await groupOf(r.draftId ?? "") : null; // the frames test (task 11)
+  const pg = r.currency === "usd" ? await priceGroupOf(r.draftId ?? "") : null; // the price test (task 14)
   await kv().apply([
     {
       when: { key: REFUND_MARK(r.id), value: "1" },
@@ -357,6 +425,7 @@ export async function trackRefundFailed(r: { id: string; amountCents: number; cu
         stat(r.mode, day, `refunded:${r.currency}:cents`, -r.amountCents),
         stat(r.mode, day, `refunded:${r.currency}:count`, -1),
         ...(group ? [exp(r.mode, group, "refunded_cents", -r.amountCents), exp(r.mode, group, "refunds", -1)] : []),
+        ...(pg ? [pexp(r.mode, pg, "refunded_cents", -r.amountCents), pexp(r.mode, pg, "refunds", -1)] : []),
       ],
     },
     { once: { key: REFUND_MARK(r.id), value: "failed", ttlSeconds: TTL }, incr: [] },

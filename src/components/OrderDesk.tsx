@@ -589,6 +589,32 @@ const ENOUGH_ORDERS = 30;
  * Task 11: the frames test so far (lifetime, anonymous). The group with the larger contribution per 100 visitors,
  * after refunds, card fees and AI spend, wins.
  */
+type PriceNumbers = {
+  test: string;
+  on: boolean;
+  mode: string;
+  groups: Record<string, { visitors: number; checkouts: number; payments: number; paidCents: number; refunds: number; refundedCents: number; feeCents: number; netCents: number; per100Cents: number | null }>;
+};
+
+/** Task 14: the pack's price test, money per visitor after refunds and card fees (all orders, singles included). */
+function PriceNumbersView({ t }: { t: PriceNumbers }) {
+  return (
+    <div className="mt-3 space-y-1 rounded-2xl bg-orange-50 p-3" data-testid="price-test">
+      <p className="font-bold">
+        Pack price test ({t.test}, {t.mode}): {t.on ? "running" : "off (NEXT_PUBLIC_PACK_PRICE_TEST=on starts it)"}
+      </p>
+      {Object.entries(t.groups).map(([g, n]) => (
+        <p key={g}>
+          <strong>Pack at {usd(Number(g.slice(1)))}</strong>: {n.visitors} visitors · {n.checkouts} checkouts · {n.payments} payments · paid {usd(n.paidCents)} ·
+          refunded {usd(n.refundedCents)} ({n.refunds}) · fees ~{usd(n.feeCents)} · net {usd(n.netCents)} ·{" "}
+          <strong>{n.per100Cents === null ? "—" : usd(n.per100Cents)} per 100 visitors</strong>
+        </p>
+      ))}
+      <p className="text-muted">Pick the price with more per 100 visitors once each group has {ENOUGH_ORDERS}+ payments past the refund window.</p>
+    </div>
+  );
+}
+
 function TestNumbersView({ t }: { t: TestNumbers }) {
   const pct = (a: number, b: number) => (b ? `${Math.round((100 * a) / b)}%` : "—");
   const per100 = (g: GroupNumbers) => (g.per100Cents === null ? "—" : usd(g.per100Cents));
@@ -624,13 +650,13 @@ function TestNumbersView({ t }: { t: TestNumbers }) {
 function Numbers() {
   const [day, setDay] = useState(() => new Date().toISOString().slice(0, 10));
   const [mode, setMode] = useState<"test" | "live">("test");
-  const [data, setData] = useState<{ report: DayNumbers; experiment?: TestNumbers; reconciliation?: Reconciliation } | null>(null);
+  const [data, setData] = useState<{ report: DayNumbers; experiment?: TestNumbers; prices?: PriceNumbers; reconciliation?: Reconciliation } | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const fetchDay = useCallback(
     async (withStripe: boolean) => {
       setBusy(true);
-      const r = await load<{ report: DayNumbers; experiment?: TestNumbers; reconciliation?: Reconciliation }>(
+      const r = await load<{ report: DayNumbers; experiment?: TestNumbers; prices?: PriceNumbers; reconciliation?: Reconciliation }>(
         `/api/studio/report?day=${day}&mode=${mode}${withStripe ? "&reconcile=1" : ""}`,
       );
       setData(r.data);
@@ -688,6 +714,7 @@ function Numbers() {
         </div>
       )}
       {data?.experiment && <TestNumbersView t={data.experiment} />}
+      {data?.prices && <PriceNumbersView t={data.prices} />}
       {data?.reconciliation && (
         <div className="mt-3 space-y-1">
           <p className={data.reconciliation.match ? "font-bold text-emerald-700" : "font-bold text-red-700"}>

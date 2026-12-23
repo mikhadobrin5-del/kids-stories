@@ -1,12 +1,14 @@
 import type Stripe from "stripe";
 import { chargedAt, trackPayment } from "@/lib/analytics";
 import { runAfterResponse } from "@/lib/background";
+import { expiryFrom, issueCredit, linkGift, newCode, newToken, revokeCredit } from "@/lib/credits";
 import { flushOutbox } from "@/lib/fulfil";
 import { kv } from "@/lib/kv";
 import { indexOrderEmail } from "@/lib/lookup";
 import { type Order, PAID, dueFrom, getOrder, indexPaidOrder, indexPayment, orderIdForPayment, outboxItem, transition, updateOrder } from "@/lib/orders";
 import { secureOrderFiles } from "@/lib/privacy";
 import { recordDispute, recordRefund } from "@/lib/refunds";
+import { OFFERS } from "@/lib/offers";
 import { liveMode } from "@/lib/sales";
 import { stripe } from "@/lib/stripe";
 
@@ -96,7 +98,9 @@ async function refund(r: Stripe.Refund, livemode: boolean): Promise<Outcome> {
   const pi = idOf(r.payment_intent);
   const order = await orderFor(r.metadata, pi);
   if (!order) return ok({ ignored: "refund of an unknown payment" });
-  await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: pi, created: r.created, livemode });
+  const after = await recordRefund(order.id, { id: r.id, amount: r.amount, currency: r.currency, status: r.status, paymentIntent: pi, created: r.created, livemode });
+  // A refunded pack or gift (tasks 14–15): the movies it had left can't be used any more.
+  if (after?.status === "refunded" && after.credit) await revokeCredit(after.credit.code);
   runAfterResponse(() => flushOutbox(order.id).then(() => undefined));
   return ok({ order: order.id, refund: r.status });
 }
@@ -115,6 +119,36 @@ function matches(order: Order, s: Stripe.Checkout.Session): string | null {
   if (s.currency !== order.currency) return `currency ${s.currency} ≠ ${order.currency}`;
   if (s.mode !== "payment") return `mode ${s.mode}`;
   return null;
+}
+
+/** The code a pack or gift purchase buys (tasks 14–15). */
+function newCreditFor(o: Order): Order["credit"] {
+  if (o.offer === "pack3") return { code: newCode("pack") };
+  if (o.offer === "gift") return { code: newCode("gift"), card: newToken(), manage: newToken() };
+  return null;
+}
+
+/**
+ * Stores the paid order's code with its movies (a pack's first movie is this order), and a gift's card links.
+ * Idempotent; throws if it can't be stored, so the event fails and Stripe retries it.
+ */
+async function issuePaidCredit(o: Order | null, livemode: boolean): Promise<void> {
+  if (!o?.credit || !PAID.has(o.status) || !o.paidAt) return;
+  const pack = o.offer === "pack3";
+  await issueCredit(o.credit.code, {
+    v: 1,
+    kind: pack ? "pack" : "gift",
+    movies: OFFERS[o.offer].movies,
+    used: pack ? [{ order: o.id, at: o.paidAt }] : [],
+    email: o.email,
+    source: o.id,
+    paidAt: o.paidAt,
+    expiresAt: expiryFrom(new Date(o.paidAt)),
+    remindedAt: null,
+    revokedAt: null,
+    livemode,
+  });
+  if (o.credit.card && o.credit.manage) await linkGift(o.id, o.credit.card, o.credit.manage);
 }
 
 async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session, eventAt: number): Promise<Outcome> {
@@ -176,12 +210,16 @@ async function session(type: Stripe.Event["type"], s: Stripe.Checkout.Session, e
   }
 
   // Paid. The order and the emails it now owes are written in one atomic step.
+  // A pack or a gift (tasks 14–15) gets its code here, once: a retried event finds it on the order. A gift has no
+  // movie of its own (no delivery promise, nothing for the team to make yet): its movie is ordered with the code.
   const r = await transition(order.id, ["checkout", "payment_pending", "payment_failed"], "paid", `paid (${s.id})`, (o) => ({
     stripe: { ...stripeInfo(o).stripe, paidSession: s.id },
     paidAt: at.toISOString(),
-    dueAt: dueFrom(at),
-    outbox: [...o.outbox, outboxItem("studio-new-order"), outboxItem("customer-paid")],
+    dueAt: o.offer === "gift" ? null : dueFrom(at),
+    credit: o.credit ?? newCreditFor(o),
+    outbox: [...o.outbox, ...(o.offer === "gift" ? [] : [outboxItem("studio-new-order")]), outboxItem("customer-paid")],
   }));
+  await issuePaidCredit(r.order ?? (await getOrder(order.id)), s.livemode);
   // Analytics (task 08): every paying session counts once (a duplicate too: Stripe reports that money as well), on
   // the day its charge was created, like reconciliation. If it can't be stored, the event fails and Stripe retries;
   // the retry finds the order paid and counts it once.

@@ -2,6 +2,8 @@
 export const OFFERS = {
   single: { key: "single", movies: 1, priceCents: 3900, label: "1 movie" },
   pack3: { key: "pack3", movies: 3, priceCents: 6900, label: "3 movies" },
+  // Task 15: one movie bought without a photo, for someone else: a code on a card, used on any story's order step.
+  gift: { key: "gift", movies: 1, priceCents: 3900, label: "Gift a movie" },
 } as const;
 
 export type OfferKey = keyof typeof OFFERS;
@@ -15,6 +17,21 @@ export const PACK_ENABLED = process.env.NEXT_PUBLIC_PACK_ENABLED === "1";
 /** The offers a family can buy right now, cheapest first. */
 export const OFFERS_ON_SALE: OfferKey[] = PACK_ENABLED ? ["single", "pack3"] : ["single"];
 
+/** Gift purchases (task 15): on wherever ordering is open; NEXT_PUBLIC_GIFTS=0 hides them. */
+export const GIFTS_ENABLED = process.env.NEXT_PUBLIC_GIFTS !== "0";
+
+/**
+ * The pack's price test (task 14): $69 against $79 under the same conditions, a stable group per anonymous visitor
+ * (same split as the frames test). Off unless NEXT_PUBLIC_PACK_PRICE_TEST=on; off, the pack is $69.
+ */
+export const PACK_PRICE_TEST = process.env.NEXT_PUBLIC_PACK_PRICE_TEST === "on";
+export const PACK_PRICES = [6900, 7900] as const;
+
+/** The pack price a checkout may charge: one of the prices on test, else null (the standard price). */
+export function packPriceFor(sent: unknown, testOn = PACK_PRICE_TEST): number | null {
+  return testOn && typeof sent === "number" && (PACK_PRICES as readonly number[]).includes(sent) ? sent : null;
+}
+
 export function onSale(key: unknown): key is OfferKey {
   return typeof key === "string" && (OFFERS_ON_SALE as string[]).includes(key);
 }
@@ -27,8 +44,8 @@ export function formatUsd(cents: number): string {
 export const usd = (cents: number) => `US${formatUsd(cents)}`;
 
 /** "$23 per movie" style helper for packs. */
-export function perMovie(key: OfferKey): string {
-  return formatUsd(Math.round(OFFERS[key].priceCents / OFFERS[key].movies));
+export function perMovie(key: OfferKey, priceCents: number = OFFERS[key].priceCents): string {
+  return formatUsd(Math.round(priceCents / OFFERS[key].movies));
 }
 
 // What one paid movie is, in plain words. Shown next to every price, so a parent can say what they

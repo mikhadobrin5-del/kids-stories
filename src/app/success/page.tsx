@@ -54,9 +54,9 @@ async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_
   return (
     <div className="mt-6 rounded-2xl bg-orange-50 p-4 text-left">
       {/* The preview draft is kept until the payment is confirmed, so a failed payment can be retried. */}
-      {PAID.has(order.status) && <ClearDrafts />}
+      {PAID.has(order.status) && order.offer !== "gift" && <ClearDrafts />}
       <p className="font-extrabold">
-        {story?.cover} {story?.title ?? "Your movie"} starring {order.childName}
+        {order.offer === "gift" ? `🎁 A movie gift for ${order.childName}` : `${story?.cover ?? ""} ${story?.title ?? "Your movie"} starring ${order.childName}`}
       </p>
       <p className="mt-1 text-sm text-muted">
         Order {orderNumber(order.id)} · {usd(order.amountCents)} · Updates go to {order.email}
@@ -64,6 +64,18 @@ async function OrderSummary({ searchParams }: { searchParams: Promise<{ session_
       <p className="mt-2 text-sm font-bold">{STATUS[order.status]}</p>
       {order.dueAt && PAID.has(order.status) && !order.deliveredAt && <p className="mt-1 text-sm text-muted">Due by {dueText(order.dueAt)}.</p>}
       {order.status === "delivered" && !order.erasedAt && <ResendLink order={order.id} />}
+      {/* Tasks 14–15: what a pack or a gift bought. */}
+      {PAID.has(order.status) && order.credit?.manage && !order.erasedAt && (
+        <a className="btn btn-primary mt-3" href={`/gift/card?k=${order.credit.manage}`}>
+          🎁 Open and print the gift card
+        </a>
+      )}
+      {PAID.has(order.status) && order.offer === "pack3" && order.credit && order.status !== "refunded" && (
+        <p className="mt-2 text-sm">
+          Your pack code for 2 more movies: <span className="font-mono font-bold">{order.credit.code}</span>. Use it on any story&apos;s order step,
+          for any of your children. It&apos;s in your email too.
+        </p>
+      )}
       {refunded > 0 && (
         <p className="mt-1 text-sm text-muted">
           {usd(refunded)} refunded to your original payment method (banks usually show it within 5–10 business days).

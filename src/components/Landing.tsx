@@ -1,7 +1,8 @@
 import Link from "next/link";
+import PackPrice from "@/components/PackPrice";
 import SampleMovie from "@/components/SampleMovie";
 import StickyCta from "@/components/StickyCta";
-import { MOVIE, MOVIE_POINTS, OFFERS, PACK_ENABLED, perMovie, usd } from "@/lib/offers";
+import { GIFTS_ENABLED, MOVIE, MOVIE_POINTS, OFFERS, PACK_ENABLED, usd } from "@/lib/offers";
 import { sample } from "@/lib/sample";
 import { CLOSED_NOTE } from "@/lib/sales";
 import { STORIES, type Story } from "@/lib/stories";
@@ -53,7 +54,7 @@ const FAQ = [
     ? [
         [
           "How does the 3-movie pack work?",
-          "Order once and you have three movies. After checkout, simply reply to the confirmation email with the two other stories you'd like (for the same child or a sibling).",
+          "Order once and you have three movies. With the first one you get a pack code for two more: make the free preview of any story (for the same child or a sibling) and enter the code on the order step. No emails back and forth. The code is valid for 12 months, and we remind you a month before it ends.",
         ] as const,
       ]
     : []),
@@ -287,7 +288,7 @@ export default function Landing({ open, story }: { open: boolean; story?: Story 
               </span>
               <p className="font-display text-xl font-bold">3-movie pack</p>
               <p className="mt-2 font-display text-5xl font-bold">
-                {usd(OFFERS.pack3.priceCents)} <span className="text-base font-extrabold text-accent">{perMovie("pack3")} per movie</span>
+                <PackPrice />
               </p>
               <ul className="mt-5 space-y-2 text-muted">
                 <li>✅ Everything in one movie, three times</li>
@@ -352,6 +353,14 @@ export default function Landing({ open, story }: { open: boolean; story?: Story 
             Find my order
           </Link>
         </div>
+        {GIFTS_ENABLED && (
+          <div className="card mt-3 flex flex-col items-center justify-between gap-3 p-5 text-center sm:flex-row sm:text-left">
+            <p className="font-extrabold">🎁 Want to give one to another family?</p>
+            <Link href="/gift" className="btn btn-ghost w-full sm:w-auto">
+              Give it as a gift
+            </Link>
+          </div>
+        )}
       </section>
 
       {/* OTHER WORLDS (a story's own page) */}

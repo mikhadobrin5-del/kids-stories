@@ -129,7 +129,7 @@ export function ffmpegArgs(plan: Plan, files: (name: string) => string, out: str
 async function ffmpegPath(): Promise<string> {
   const bin = process.env.FFMPEG_PATH || ffmpegStatic || "";
   if (!bin) throw new Error("ffmpeg is not available on this platform");
-  const mode = (await stat(bin)).mode;
+  const mode = (await stat(/*turbopackIgnore: true*/ bin)).mode;
   if (mode & 0o111) return bin;
   const copy = path.join("/tmp", "ffmpeg");
   await copyFile(bin, copy).catch(() => undefined);
@@ -141,7 +141,7 @@ async function ffmpegPath(): Promise<string> {
 export async function runFfmpeg(args: string[], timeoutMs: number): Promise<void> {
   const bin = await ffmpegPath();
   await new Promise<void>((resolve, reject) => {
-    const p = spawn(bin, args, { stdio: ["ignore", "ignore", "pipe"] });
+    const p = spawn(/*turbopackIgnore: true*/ bin, args, { stdio: ["ignore", "ignore", "pipe"] });
     let err = "";
     p.stderr.on("data", (d: Buffer) => {
       err = (err + d.toString()).slice(-2000);

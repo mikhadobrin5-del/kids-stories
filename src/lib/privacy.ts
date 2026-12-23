@@ -1,6 +1,7 @@
 import "server-only";
 import { randomBytes } from "node:crypto";
 import type Stripe from "stripe";
+import { forgetCreditEmail } from "@/lib/credits";
 import { kv } from "@/lib/kv";
 import { unindexOrderEmail } from "@/lib/lookup";
 import { OFFERS, type OfferKey } from "@/lib/offers";
@@ -108,7 +109,7 @@ const stripeCode = (e: unknown) => (e as { statusCode?: number }).statusCode ?? 
  * Returns true when one of them was already completed and took money, or may still (a bank payment on its way):
  * its webhook just hasn't arrived yet.
  */
-async function closeCheckout(o: Order): Promise<boolean> {
+export async function closeCheckout(o: Order): Promise<boolean> {
   if (!process.env.STRIPE_SECRET_KEY || !["checkout", "payment_failed"].includes(o.status)) return false;
   const ids = o.stripe.sessionId ? [o.stripe.sessionId] : [];
   if (o.stripe.pending) {
@@ -202,6 +203,8 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
       previewRefs: [],
       // The spelling of the name and the dedication are the family's words too; the recording says them.
       nameCheck: null,
+      // A gift card's names and message (task 15); the code it bought stays usable, it's paid for.
+      gift: cur.gift ? null : cur.gift,
       eraseQueue: [...new Set([...(cur.eraseQueue ?? []), ...refs.filter((r) => r.startsWith("b2:"))])],
       // The pending attempt holds the session's exact parameters, the parent's email among them.
       stripe: { ...cur.stripe, sessionId: "", sessionUrl: "", expiresAt: 0, pending: null },
@@ -236,6 +239,8 @@ export async function eraseOrder(orderId: string, note: string, opts: { unpaidOn
   }
   await kv().del(DRAFT(o.draftId, o.offer));
   if (o.delivery?.token) await kv().del(TOKEN(o.delivery.token));
+  // A pack or gift code keeps its movies, but no reminder goes to the erased address (tasks 14–15).
+  if (o.credit) await forgetCreditEmail(o.credit.code).catch((e) => console.error(`order ${o.id}: code email`, e));
   // "Find my order" no longer knows the address (a leftover entry is also dropped by the next lookup).
   await unindexOrderEmail(o.id, emailWas).catch((e) => console.error(`order ${o.id}: email index`, e));
 

@@ -2,6 +2,7 @@ import "server-only";
 import { Resend } from "resend";
 import { BRAND, MOVIE, OFFERS, SUPPORT_EMAIL, usd } from "@/lib/offers";
 import { type Order, type OutboxItem, getOrder, itemKey, orderNumber, updateOrder } from "@/lib/orders";
+import { creditFor, remaining } from "@/lib/credits";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -24,19 +25,56 @@ const dueText = (iso: string | null) =>
 
 type Mail = { to: string; subject: string; text: string };
 
+const validUntil = (iso: string) => new Intl.DateTimeFormat("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }).format(new Date(iso));
+const yearFrom = (iso: string | null) => {
+  const d = new Date(iso ?? Date.now());
+  d.setUTCFullYear(d.getUTCFullYear() + 1);
+  return validUntil(d.toISOString());
+};
+
+/** Task 15: the gift buyer's receipt, with the code and the card to print or send. */
+function giftEmail(order: Order, site: string): Mail {
+  const num = orderNumber(order.id);
+  return {
+    to: order.email,
+    subject: `Your movie gift for ${order.gift?.to ?? order.childName} · ${num}`,
+    text:
+      `Thank you! We received your payment of ${usd(order.amountCents)} for a personalized movie gift.\n\n` +
+      `Gift code: ${order.credit?.code ?? ""}\n` +
+      `Valid until ${yearFrom(order.paidAt)}, for one personalized animated movie in any of our stories.\n\n` +
+      `Print the card or send its link: ${site}/gift/card?k=${order.credit?.manage ?? ""}\n` +
+      `(Keep this email: the same page lets you replace a lost card. The old code and QR link then stop working.)\n\n` +
+      `How it works for ${order.gift?.to ?? "them"}: scan the QR code or open the link on the card, pick a story, add a photo for the free preview, ` +
+      `and enter the code on the order step. A parent or guardian confirms the photo permission there.\n\n` +
+      `Order: ${num}. If the code hasn't been used, you can ask for a full refund within ${MOVIE.refundDays} days. ` +
+      `Questions? Reply to this email${SUPPORT_EMAIL ? ` or write to ${SUPPORT_EMAIL}` : ""}.\n\n— ${BRAND}`,
+  };
+}
+
 export function paidEmail(order: Order, site: string): Mail {
+  if (order.offer === "gift") return giftEmail(order, site);
   const story = getStory(order.story);
   const num = orderNumber(order.id);
+  const paid = order.paidWith
+    ? `Your movie code paid for: ${story?.title ?? "your movie"}, personalized movie for ${order.childName}.\n`
+    : `You paid ${usd(order.amountCents)} (${order.currency.toUpperCase()}) for: ${story?.title ?? "your movie"}, personalized movie for ${order.childName}.\n`;
+  const pack =
+    order.offer === "pack3" && order.credit
+      ? `Your 3-movie pack: this movie plus 2 more. Your pack code: ${order.credit.code}\n` +
+        `Use it on the order step of any story, for any of your children (a parent or guardian confirms the photo permission each time). ` +
+        `Valid until ${yearFrom(order.paidAt)}.\n\n`
+      : "";
   return {
     to: order.email,
     subject: `Payment received · ${num}`,
     text:
       `Thank you! We received your payment.\n\n` +
       `Order: ${num}\n` +
-      `You paid ${usd(order.amountCents)} (${order.currency.toUpperCase()}) for: ${story?.title ?? "your movie"}, personalized movie for ${order.childName}.\n` +
+      paid +
       `What you get: ${MOVIE.length.toLowerCase()}, ${MOVIE.scenes.toLowerCase()}, ${MOVIE.voice.toLowerCase()}, with music. ${MOVIE.format}.\n` +
       `Your movie is due by ${dueText(order.dueAt)}.\n` +
       `Track your order: ${site}/success?order=${order.id}\n\n` +
+      pack +
       `One-time payment. If you're unhappy, reply within ${MOVIE.refundDays} days of delivery with your order number. ` +
       `We can fix it or issue a full refund to your original payment method, whichever you prefer. ` +
       `If we can't deliver, you'll receive a full refund. Your statutory rights are unaffected.\n\n` +
@@ -186,6 +224,24 @@ function studioNote(order: Order, item: OutboxItem): Mail {
   };
 }
 
+/** Tasks 14–15: a code with movies left runs out within a month (sent once, by the daily cron). */
+export async function creditReminderEmail(order: Order, s = site()): Promise<Mail | null> {
+  const c = order.credit ? await creditFor(order.credit.code) : null;
+  if (!c || !c.email || c.revokedAt || !remaining(c)) return null;
+  const n = remaining(c);
+  return {
+    to: c.email,
+    subject: `Your ${c.kind === "gift" ? "movie gift" : "movie pack"} expires ${validUntil(c.expiresAt)}`,
+    text:
+      `A friendly reminder: ${n === 1 ? "one movie is" : `${n} movies are`} still waiting on your ${c.kind === "gift" ? "gift" : "pack"} code, ` +
+      `valid until ${validUntil(c.expiresAt)}.\n\n` +
+      (c.kind === "gift" && order.credit?.manage
+        ? `If it was a gift, maybe nudge ${order.gift?.to ?? "them"}? The card: ${s}/gift/card?k=${order.credit.manage}\n\n`
+        : `Pick a story at ${s}, make the free preview and enter your code on the order step.\n\n`) +
+      `Questions? Reply to this email${SUPPORT_EMAIL ? ` or write to ${SUPPORT_EMAIL}` : ""}.\n\n— ${BRAND}`,
+  };
+}
+
 /** The message for an outbox item, or null when it no longer applies (link revoked, data erased). */
 async function compose(order: Order, item: OutboxItem): Promise<Mail | null> {
   switch (item.kind) {
@@ -204,6 +260,8 @@ async function compose(order: Order, item: OutboxItem): Promise<Mail | null> {
       return refundEmail(order, item);
     case "customer-lookup":
       return lookupEmail(order);
+    case "customer-credit-reminder":
+      return creditReminderEmail(order);
     default:
       return studioNote(order, item);
   }

@@ -48,6 +48,15 @@ export function variantFor(anonId: string): Variant {
   return VARIANTS[fnv1a(`${FRAMES_TEST}:${anonId.toLowerCase()}`) % VARIANTS.length];
 }
 
+// The pack's price test (task 14): $69 against $79, a stable group per anonymous visitor, like the frames test.
+export const PACK_TEST = "pack-price-v1";
+export const PRICE_GROUPS = ["p6900", "p7900"] as const;
+export type PriceGroup = (typeof PRICE_GROUPS)[number];
+export const isPriceGroup = (x: unknown): x is PriceGroup => typeof x === "string" && (PRICE_GROUPS as readonly string[]).includes(x);
+/** The price group of an anonymous session (an independent split from the frames test). */
+export const priceGroupFor = (anonId: string): PriceGroup => PRICE_GROUPS[fnv1a(`${PACK_TEST}:${anonId.toLowerCase()}`) % PRICE_GROUPS.length];
+export const priceOf = (g: PriceGroup) => Number(g.slice(1));
+
 /** How many of the story's scenes the preview paints before payment. */
 export function previewSceneCount(variant: Variant | undefined, total: number): number {
   return variant === "f3" ? Math.min(SHORT_SCENES, total) : total;

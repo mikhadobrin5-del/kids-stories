@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { Fredoka, Nunito } from "next/font/google";
-import { BRAND, COMPANY, SUPPORT_EMAIL } from "@/lib/offers";
+import { BRAND, COMPANY, GIFTS_ENABLED, SUPPORT_EMAIL } from "@/lib/offers";
 import "./globals.css";
 
 const nunito = Nunito({ variable: "--font-nunito", subsets: ["latin", "cyrillic"] });
@@ -31,7 +31,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
   return (
     <html lang="en" className={`${nunito.variable} ${fredoka.variable} h-full antialiased`}>
       <body className="flex min-h-full flex-col font-sans">
-        <header className="sticky top-0 z-40 border-b border-black/5 bg-background/80 pt-[env(safe-area-inset-top)] backdrop-blur-md">
+        <header className="sticky top-0 print:hidden z-40 border-b border-black/5 bg-background/80 pt-[env(safe-area-inset-top)] backdrop-blur-md">
           <div className="mx-auto flex h-16 w-full max-w-6xl items-center justify-between gap-3 px-4">
             <Link href="/" className="flex items-center gap-2" aria-label={`${BRAND} home`}>
               <span className="grid h-9 w-9 place-items-center rounded-xl bg-gradient-to-br from-accent to-accent-2 text-lg shadow-md shadow-accent-2/30">
@@ -59,7 +59,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
 
         <main className="flex-1">{children}</main>
 
-        <footer id="site-footer" className="border-t border-black/5 bg-white/60">
+        <footer id="site-footer" className="print:hidden border-t border-black/5 bg-white/60">
           <div className="mx-auto grid w-full max-w-6xl gap-6 px-4 pt-10 pb-10 text-sm text-muted sm:grid-cols-2">
             <div>
               <p className="font-display text-lg font-bold text-foreground">🎬 {BRAND}</p>
@@ -72,6 +72,11 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Link href="/order" className="hover:text-foreground">
                 Find my order
               </Link>
+              {GIFTS_ENABLED && (
+                <Link href="/gift" className="hover:text-foreground">
+                  Give as a gift
+                </Link>
+              )}
               <Link href="/privacy" className="hover:text-foreground">
                 Privacy Policy
               </Link>

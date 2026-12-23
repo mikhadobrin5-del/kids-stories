@@ -1,10 +1,11 @@
 import { timingSafeEqual } from "node:crypto";
+import { creditsToRemind } from "@/lib/credits";
 import { falProvider } from "@/lib/fal-provider";
 import { flagIfLate } from "@/lib/delivery";
 import { flushOutbox } from "@/lib/fulfil";
 import { guard } from "@/lib/guard";
 import { kv } from "@/lib/kv";
-import { PAID, getOrder, listOrderIds } from "@/lib/orders";
+import { PAID, getOrder, listOrderIds, updateOrder, withEmail } from "@/lib/orders";
 import { finishPendingErasures, finishPreviewErasures, secureOrderFiles } from "@/lib/privacy";
 import { ACTIVE, advance } from "@/lib/production";
 
@@ -30,6 +31,16 @@ function authorized(request: Request): boolean {
   if (!secret) return false;
   const b = Buffer.from(`Bearer ${secret}`);
   return a.length === b.length && timingSafeEqual(a, b);
+}
+
+/** Queues and sends the reminder of every code due one (each is marked reminded first, so it goes out once). */
+async function remindCredits(): Promise<number> {
+  let n = 0;
+  for (const { source } of await creditsToRemind()) {
+    const r = await updateOrder(source, (o) => (o.erasedAt ? null : { ...o, outbox: withEmail(o, "customer-credit-reminder") }));
+    if (r?.changed) n += await flushOutbox(source);
+  }
+  return n;
 }
 
 export async function GET(request: Request) {
@@ -92,5 +103,10 @@ export async function GET(request: Request) {
     console.error("cron: preview erasures", e);
     return 0;
   });
-  return Response.json({ orders, advanced, emails, erasures, previewErasures, complete });
+  // Tasks 14–15: a month before a pack or gift code with movies left runs out, its buyer gets one reminder.
+  const reminders = await remindCredits().catch((e) => {
+    console.error("cron: code reminders", e);
+    return 0;
+  });
+  return Response.json({ orders, advanced, emails, erasures, previewErasures, reminders, complete });
 }

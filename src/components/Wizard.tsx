@@ -8,13 +8,13 @@ import { type Crop, isWhole } from "@/lib/photo-check";
 import { PhotoError, forUpload, prepare, previewOf } from "@/lib/photo-prep";
 import DueBy from "@/components/DueBy";
 import Trailer, { type TrailerFrame } from "@/components/Trailer";
-import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, onSale, perMovie, usd } from "@/lib/offers";
+import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, PACK_PRICE_TEST, onSale, perMovie, usd } from "@/lib/offers";
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
 import { CONSENT_VERSION, consentText } from "@/lib/consent";
 import { NAME_HINT, cleanName } from "@/lib/names";
 import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
-import { type Variant, anonKeeper, forcedVariant, framesTestOn, previewSceneCount, variantFor } from "@/lib/experiment";
+import { type Variant, anonKeeper, forcedVariant, framesTestOn, previewSceneCount, priceGroupFor, priceOf, variantFor } from "@/lib/experiment";
 import { DEDICATION_MAX, SAYING_MAX, cleanDedication, cleanSaying, defaultDedication } from "@/lib/voice-check";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
@@ -345,6 +345,25 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
   const [paying, setPaying] = useState(false);
+  // Task 14: the pack price this session sees while the price test runs (its stable group), else the standard one.
+  const [packCents, setPackCents] = useState<number>(OFFERS.pack3.priceCents);
+  const priceFor = (k: OfferKey) => (k === "pack3" ? packCents : OFFERS[k].priceCents);
+  // Task 14/15: a gift or pack code (prefilled from a gift card opened on this device).
+  const [code, setCode] = useState("");
+  const [codeOpen, setCodeOpen] = useState(false);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time read of this device's group and saved code after hydration
+    if (PACK_PRICE_TEST) setPackCents(priceOf(priceGroupFor(anonId())));
+    try {
+      const saved = localStorage.getItem("tmm:code");
+      if (saved) {
+        setCode(saved);
+        setCodeOpen(true);
+      }
+    } catch {
+      /* no storage */
+    }
+  }, []);
   const [payError, setPayError] = useState("");
   const [hearing, setHearing] = useState(false); // the narrator is recording the dedication (task 12)
   const [nameError, setNameError] = useState("");
@@ -1021,7 +1040,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     nameConfirmedEvent(at - v.firstHeardAt);
   }
 
-  async function checkout() {
+  async function checkout(withCode = "") {
     const heard = heardNow(dRef.current);
     if (!heard?.confirmedAt) {
       setPayError("Please listen to how the movie says the name first, then tap “Sounds right”.");
@@ -1035,7 +1054,10 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
     if (!dRef.current.id) update({});
     const c = dRef.current;
     try {
-      const { url } = await postJson<{ url: string }>("/api/checkout", {
+      const { url } = await postJson<{ url: string }>(withCode ? "/api/credits/redeem" : "/api/checkout", {
+        ...(withCode ? { code: withCode } : {}),
+        // The price test (task 14): the pack price this family saw (the server checks it is one on test).
+        ...(PACK_PRICE_TEST ? { packPrice: packCents } : {}),
         draftId: c.id,
         story: story.slug,
         offer: c.offer,
@@ -1056,6 +1078,13 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
         // Task 12: what the family heard and confirmed; the movie ends with this recording.
         nameCheck: { saying: heard.saying, dedication: heard.dedication, recordingRef: heard.ref },
       });
+      if (withCode) {
+        try {
+          localStorage.removeItem("tmm:code");
+        } catch {
+          /* no storage */
+        }
+      }
       window.location.href = url;
     } catch (e) {
       // The server doesn't know this recording any more (or it says something else): listen again.
@@ -1700,10 +1729,10 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
                   </span>
                 </span>
                 <span className="mt-1 block font-display text-3xl font-bold">
-                  {usd(OFFERS[k].priceCents)} <span className="text-base font-extrabold text-muted">once</span>
+                  {usd(priceFor(k))} <span className="text-base font-extrabold text-muted">once</span>
                 </span>
                 <span className="text-sm text-muted">
-                  {k === "pack3" ? `${perMovie("pack3")} per movie · pick 2 more stories later` : `${story.title} starring ${childName}`}
+                  {k === "pack3" ? `${perMovie("pack3", packCents)} per movie · pick 2 more stories later` : `${story.title} starring ${childName}`}
                 </span>
               </label>
             ))}
@@ -1711,7 +1740,7 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           {salesOpen && nameCard}
           {salesOpen && (
             <p className="mt-4 text-sm text-muted">
-              One-time payment of <strong className="text-foreground">{usd(OFFERS[d.offer].priceCents)}</strong>, no subscription. Your
+              One-time payment of <strong className="text-foreground">{usd(priceFor(d.offer))}</strong>, no subscription. Your
               movie is due by{" "}
               <strong className="text-foreground">
                 <DueBy hours={MOVIE.deliveryHours} />
@@ -1723,14 +1752,14 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           )}
           {payError && <p className="mt-4 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">{payError}</p>}
           {salesOpen ? (
-            <button onClick={checkout} disabled={paying || !allSettled || !nameConfirmed} className="btn btn-primary mt-5 w-full text-lg">
+            <button onClick={() => void checkout()} disabled={paying || !allSettled || !nameConfirmed} className="btn btn-primary mt-5 w-full text-lg">
               {!allSettled
                 ? `Finishing the preview… (${settled}/${d.scenes.length})`
                 : !nameConfirmed
                   ? `Hear ${childName}'s name first ↑`
                   : paying
                     ? "Opening secure checkout…"
-                    : `Secure checkout · ${usd(OFFERS[d.offer].priceCents)} →`}
+                    : `Secure checkout · ${usd(priceFor(d.offer))} →`}
             </button>
           ) : (
             <button disabled className="btn btn-primary mt-5 w-full text-lg">
@@ -1740,6 +1769,37 @@ export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: 
           {salesOpen && (
             <p className="mt-3 text-center text-sm text-muted">🔒 Secure payment by Stripe · 💛 Love it or your money back</p>
           )}
+          {salesOpen &&
+            (codeOpen ? (
+              <div className="mt-4 rounded-2xl bg-orange-50 p-4" data-testid="code-box">
+                <label className="block text-sm font-bold" htmlFor="movie-code">
+                  Gift or pack code
+                </label>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    id="movie-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.toUpperCase())}
+                    placeholder="GIFT-XXXX-XXXX-XXXX"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-xl border-2 border-black/10 bg-white px-3 py-2 font-mono tracking-wide"
+                  />
+                  <button
+                    onClick={() => void checkout(code.trim())}
+                    disabled={paying || !allSettled || !nameConfirmed || code.trim().length < 10}
+                    className="btn btn-primary px-4"
+                  >
+                    Use code
+                  </button>
+                </div>
+                <p className="mt-2 text-xs text-muted">One code pays for this movie. Nothing is charged to a card.</p>
+              </div>
+            ) : (
+              <button onClick={() => setCodeOpen(true)} className="mt-3 block w-full text-center text-sm font-bold text-accent underline">
+                Have a gift or pack code?
+              </button>
+            ))}
         </section>
 
         <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/90 px-4 pt-3 backdrop-blur-md sm:hidden">

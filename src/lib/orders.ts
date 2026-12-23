@@ -46,6 +46,10 @@ export type OrderContent = {
    * and language are the ones it was made with. Orders made before task 12 have none.
    */
   nameCheck?: NameCheck | null;
+  /** Task 14: the pack price this family was shown in the price test ("p6900" / "p7900"). */
+  priceVariant?: string;
+  /** Task 15: a gift purchase's card (who it's from and for, and a short message). */
+  gift?: { from: string; to: string; message: string } | null;
 };
 
 export type NameCheck = {
@@ -78,7 +82,9 @@ export type OutboxKind =
   | "studio-refund-failed"
   | "studio-dispute"
   // Task 09: "Find my order" sends the order's status page (and the movie's link) to the order's own address.
-  | "customer-lookup";
+  | "customer-lookup"
+  // Tasks 14–15: a pack or gift code with movies left runs out in a month.
+  | "customer-credit-reminder";
 
 /** Emails owed for this order. Written in the same atomic update as the event that causes them, so none is lost. */
 export type OutboxItem = {
@@ -166,6 +172,13 @@ export type Order = OrderContent & {
   fixes?: Fix[];
   /** Card disputes (chargebacks) as Stripe reports them. */
   disputes?: { id: string; amountCents: number; status: string; reason: string; at: string }[];
+  /**
+   * Tasks 14–15: the code this purchase bought (a pack's two more movies, or a gift), issued when it is paid. A gift
+   * also has its card's QR link token and the buyer's private key for replacing a lost card.
+   */
+  credit?: { code: string; card?: string; manage?: string } | null;
+  /** The code that paid for this movie instead of a card payment (its first letters only, for the desk). */
+  paidWith?: string | null;
   history: { at: string; status: OrderStatus; note: string }[];
 };
 
@@ -238,7 +251,14 @@ const backOff = (i: number) => new Promise((r) => setTimeout(r, Math.random() * 
  * get the same order, because the draft → order link is claimed with set-if-absent.
  * An unpaid order takes the latest content (the family may have repainted scenes after cancelling).
  */
-export async function orderForDraft(draftId: string, content: OrderContent, consentVersion: string, now = new Date()): Promise<Order> {
+export async function orderForDraft(
+  draftId: string,
+  content: OrderContent,
+  consentVersion: string,
+  now = new Date(),
+  /** The price when it isn't the offer's own (the pack's price test, task 14). */
+  amountCents: number = OFFERS[content.offer].priceCents,
+): Promise<Order> {
   const candidate = newOrderId();
   const link = DRAFT(draftId, content.offer);
   const claimed = await kv().set(link, candidate, { onlyIfAbsent: true, ttlSeconds: 90 * 24 * 3600 });
@@ -250,7 +270,7 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
     draftId,
     status: "checkout",
     ...content,
-    amountCents: OFFERS[content.offer].priceCents,
+    amountCents,
     currency: "usd",
     consent: { version: consentVersion, at },
     createdAt: at,
@@ -284,7 +304,7 @@ export async function orderForDraft(draftId: string, content: OrderContent, cons
     const r = await updateOrder(id, (o) =>
       // Never write the family's content back into an order whose data was erased (an erase may run concurrently).
       !o.erasedAt && (o.status === "checkout" || o.status === "payment_failed")
-        ? { ...o, ...content, amountCents: OFFERS[content.offer].priceCents, consent: { version: consentVersion, at } }
+        ? { ...o, ...content, amountCents, consent: { version: consentVersion, at } }
         : null,
     );
     if (r?.order.erasedAt) {
