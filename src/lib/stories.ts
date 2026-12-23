@@ -114,6 +114,70 @@ export const STORIES: Story[] = [
     ],
   },
   {
+    slug: "birthday-balloon",
+    title: "The Birthday Balloon Adventure",
+    titleRu: "Волшебный шарик на день рождения",
+    tagline: "A balloon at the window, a bakery in the clouds, and a candle only a birthday wish can light.",
+    world: "a birthday adventure in a bakery above the clouds",
+    cover: "🎈",
+    poster:
+      "outdoors high above fluffy white clouds on a bright sunny morning: the child floats gently holding the string of a big sky-blue balloon with a golden ribbon, a whimsical bakery made of clouds with a giant sparkling birthday cake in the background, colourful balloons and confetti in the air; the child's face is evenly lit by soft morning sun, calm and toward the camera",
+    theme: "from-sky-500 via-pink-400 to-amber-300",
+    sparkles: ["🎈", "🎂", "🎉", "✨"],
+    outfit: "a sunny yellow T-shirt with a small balloon print, blue denim dungarees, red sneakers and a small golden paper party crown",
+    music: {
+      prompt:
+        "Joyful, bouncy birthday celebration underscore for a children's movie. Ukulele, pizzicato strings, glockenspiel and light hand claps for a happy morning, " +
+        "a floating, dreamy section with celesta and harp for flying up with a balloon, a bright festive swell of brass and strings when a magic candle lights, then a warm, happy ending. " +
+        "Instrumental only, no vocals, an original melody (no well-known songs, not the birthday song), soft enough to sit under a narrator.",
+    },
+    question: "Where will the birthday balloon take {name}?",
+    scenes: [
+      {
+        key: "window",
+        prompt:
+          "a bright, cosy bedroom on a sunny birthday morning with a few paper decorations: the child stands by the open window in a medium shot, turning toward the camera with a delighted, gentle look, a big sky-blue balloon with a golden ribbon and a small card tied to it floating just outside",
+        caption: "On the morning of {name}'s birthday, a sky-blue balloon was waiting at the window. Its little card said: \"Hold on tight!\"",
+        ru: "В утро дня рождения у окна {name} ждал голубой воздушный шарик. На маленькой открытке было написано: «Держись крепче!»",
+      },
+      {
+        key: "lift",
+        prompt:
+          "medium shot in the bright morning sky: the child floats gently above the rooftops and green gardens of a small town, holding the string of the big sky-blue balloon with both hands, calm happy face toward the camera, evenly lit by soft sunlight, a few birds flying alongside",
+        caption: "{name} held on tight, and the balloon lifted them gently over the rooftops, up and up into the morning sky.",
+        ru: "{name} крепко взялся за ниточку, и шарик плавно поднял его над крышами — всё выше и выше в утреннее небо.",
+      },
+      {
+        key: "bakery",
+        prompt:
+          "on top of fluffy white clouds stands a whimsical bakery built of clouds with a striped awning; the child stands in front of it in a medium shot, curious calm face toward the camera, next to a big friendly polar bear baker in a white apron and tall baker's hat who looks worried",
+        caption: "Above the clouds stood a bakery made of clouds. The bear baker looked worried: \"Oh dear, the party starts soon!\"",
+        ru: "Над облаками стояла пекарня из облаков. Медведь-пекарь выглядел встревоженным: «Ох, праздник вот-вот начнётся!»",
+      },
+      {
+        key: "candle",
+        prompt:
+          "inside the airy cloud bakery: an enormous birthday cake with pastel frosting and one tall golden candle without a flame; the child stands beside the cake in a medium shot, calm thoughtful face toward the camera, hands together, the polar bear baker watching hopefully",
+        caption: "\"The magic birthday candle won't light,\" said the bear. \"Only a real birthday wish can light it. And today is your birthday, {name}!\"",
+        ru: "«Волшебная свеча никак не зажигается, — сказал медведь. — Зажечь её может только настоящее желание именинника. А сегодня ведь твой день рождения, {name}!»",
+      },
+      {
+        key: "wish",
+        prompt:
+          "medium shot in the cloud bakery: the child stands in front of the giant birthday cake with eyes gently closed making a wish, calm peaceful face toward the camera, and the tall candle bursts into a warm golden flame with soft sparkles swirling around, evenly lit by its warm glow",
+        caption: "{name} closed their eyes and made a wish. Whoosh! The candle burst into a golden flame, and the whole cake began to sparkle.",
+        ru: "{name} закрыл глаза и загадал желание. Ух! Свеча вспыхнула золотым огоньком, и весь торт засверкал.",
+      },
+      {
+        key: "party",
+        prompt:
+          "a joyful birthday party on the clouds with colourful balloons, confetti and friendly animal guests (a rabbit, a fox, a little penguin) in party hats; the child stands in front in a medium shot, calm happy face toward the camera, evenly lit by warm sunlight, wearing the golden paper crown, the giant glowing cake behind them",
+        caption: "\"Happy birthday, {name}!\" cheered everyone. It was the best party in the sky, and the balloon brought {name} home in time for cake with family.",
+        ru: "«С днём рождения, {name}!» — закричали все. Это был лучший праздник на небе, а шарик вернул {name} домой — как раз к праздничному торту с семьёй.",
+      },
+    ],
+  },
+  {
     slug: "christmas-helper",
     title: "Santa's Secret Helper",
     titleRu: "Секретный помощник Санты",
