@@ -30,6 +30,10 @@ progress (the "draft") lives in the browser's `localStorage`.
 | `/success` | After Stripe Checkout, or `?order=`. Shows the order's status from our store (never confirms payment itself) |
 | `/studio`, `/studio/orders` | Studio key login; the team's order desk (`src/components/OrderDesk.tsx`, task 05) |
 | `/watch?t=` | The family's private movie page (task 06): plays and downloads through `/api/watch`; not indexed |
+| `/trailer?t=` | Task 13: the free trailer as an MP4 made on the server; plays, downloads and shares on any device (private link, not indexed) |
+| `/gift` | Task 15: buy a movie as a gift (who it is for, from, a note, the buyer's email); no photo |
+| `/gift/card?k=` | The buyer's gift card (private key from their email): print, copy the QR link, replace a lost card |
+| `/redeem?t=` | The card's QR link: shows the code and keeps it on this device for the order step |
 | `/privacy`, `/terms` | Legal pages (`src/components/LegalPage.tsx`) |
 | `/opengraph-image` | Generated social card |
 
@@ -64,6 +68,12 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/orders/link` | "Email me the link again" on the status page: queues the delivery link to the order's own email (3 a day) | — | api 300 |
 | `/api/orders/find` | Find my order: queues the status page (and the movie's link once delivered) to every paid order of that address, 2 a day each; the same answer with or without an order. Paid orders are listed under a hash of their email (`orders:email:<hash>`, written by the webhook, removed by an erase) | — | api 300 |
 | `/api/erase` | "Delete my photos and this preview": erases every stored version of the draft's photo and preview files (never order files), fences its jobs | — | api 300 |
+| `/api/trailer` | Task 13: the browser sends the trailer's intro/outro cards (JPEG), caption overlays (PNG), the soundtrack (WAV) and the plan; the server renders 1280×720 MP4 with `ffmpeg-static` in `after()`; `GET ?t=` status (and restarts a stale render) | free 1¢ | trailer 6 |
+| `/api/trailer/file` (GET) | `?t=`: 302 to a 10-minute link of the MP4 (`&download=1` to save) | — | — |
+| `/api/credits/redeem` | Tasks 14–15: a pack or gift code pays for this preview's movie (same checks as checkout, amount 0, no Stripe) | — | checkout limit |
+| `/api/gift/checkout` | Task 15: Stripe Checkout for a gift ($39) | — | checkout limit |
+| `/api/gift/card` (GET) | `?t=` card link or `?k=` buyer key: who/from/note, code, movies left, valid until | — | — |
+| `/api/gift/replace` | `{k}`: new code and card link; the old ones stop working | — | — |
 
 ### Spend control (task 01)
 
@@ -85,6 +95,21 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 the order button is disabled, and `/api/checkout` answers 503 without calling Stripe. What one movie contains
 (`MOVIE` in `src/lib/offers.ts`) is shown next to every price. The 3-movie pack is off unless
 `NEXT_PUBLIC_PACK_ENABLED=1`; checkout refuses it while off.
+
+### Pack and gift codes, the price test (tasks 14–15, `src/lib/credits.ts`)
+
+- A paid pack gets a code `PK-XXXX-XXXX-XXXX` for its two remaining movies (the first is the order itself); a paid gift
+  gets `GIFT-…` for one movie, a card link and a buyer key. Codes are issued by the webhook with the "paid" change, kept
+  in KV as `credit:<sha256(code)>` (movies, uses by order, buyer email, valid 12 months, livemode).
+- Any preview's order step takes a code (`/api/credits/redeem`): one use = one order, with that child's own photo
+  permission on that order step; repeat requests answer the same; a sandbox code never pays on live keys.
+- A refund of the pack or gift revokes its code; erasing the buyer's data forgets the email on the code (no reminder).
+  The daily cron emails one reminder 30 days before a code with movies left runs out.
+- Gift orders have no deadline and no studio email until the code is used; Stripe sees no names.
+- Price test: `NEXT_PUBLIC_PACK_PRICE_TEST=on` shows each anonymous visitor $69 or $79 for the pack (stable group,
+  independent of the frames test). The server charges only a price on test. Counters per group
+  `exp:<mode>:pack-price-v1:<group>:<metric>` count visitors, checkouts and all payments and refunds of the funnels in
+  the group (singles too), so the desk compares money per 100 visitors, not the average check.
 
 ## The preview pipeline (browser-driven)
 
@@ -111,8 +136,11 @@ photos ──upload──▶ refs ──avatar──▶ hero portrait ──scen
    with the story's fixed `outfit`, the child's age and a calm, uncovered face toward the camera.
 4. The face check fails open (an unreadable answer passes). Parent ratings showed the LLM judge barely tracks a
    parent's eye (r ≈ 0.25), so the real gate is the parent's own choice (Repaint, up to 3 free).
-5. The free trailer (`src/components/Trailer.tsx`) is drawn on a 1280×720 `<canvas>` and can be recorded with
-   `MediaRecorder` in real time ("Save as video").
+5. The free trailer (`src/components/Trailer.tsx`) is drawn on a 1280×720 `<canvas>`. "Open your video" (task 13)
+   sends its pieces to `/api/trailer`: the server makes the MP4 in the background (Ken Burns stills, the teaser clip,
+   crossfades, captions, the soundtrack) and gives a private link `/trailer?t=` that works on a phone and another
+   device. Trailer files live under `previews/` with the preview's jobs, so "Delete my photos" and the preview
+   clean-up remove them too. The studio cut is still recorded in real time with `MediaRecorder`.
 
 The draft key is `tmm:draft:<story slug>` (version 3), kept 7 days. Up to 3 full generations per draft.
 
@@ -420,6 +448,8 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 | `STUDIO_KEY` | Locks the studio tools behind `/studio`; opens the order desk; signs the fal webhook |
 | `PRODUCTION_CAP_USD`, `CRON_SECRET`, `FAL_COMPOSE_MODEL` | Per-order AI ceiling; the daily worker; the master's compose model |
 | `SALES_PAUSED`, `NEXT_PUBLIC_PACK_ENABLED` | Sales kill switch; turn the 3-movie pack on |
+| `NEXT_PUBLIC_PACK_PRICE_TEST`, `NEXT_PUBLIC_GIFTS` | `on` starts the $69/$79 pack test; `0` hides gifts (on by default) |
+| `FFMPEG_PATH` | Optional ffmpeg binary for trailer videos (default: `ffmpeg-static`) |
 | `NEXT_PUBLIC_SAMPLE_VIDEO_URL`, `NEXT_PUBLIC_SAMPLE_POSTER_URL`, `NEXT_PUBLIC_SAMPLE_CAPTIONS_URL` | The landing page's real movie sample (https only; captions as WebVTT). Publish only with the family's written permission |
 | `ANALYTICS_SALT` | Key of the hash that links a preview funnel's anonymous counters (task 08); set once, never change |
 
