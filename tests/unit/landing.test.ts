@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from "react-dom/server";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import Landing from "@/components/Landing";
 import { sample } from "@/lib/sample";
-import { getStory } from "@/lib/stories";
+import { STORIES, getStory } from "@/lib/stories";
 
 // Audit task 09: the landing page's first screen and a story's own page for ads.
 
@@ -37,7 +37,7 @@ describe("landing page (task 09)", () => {
     expect(hero).toContain(getStory("dino-valley")!.image!);
     expect(page).toContain("Or pick another world");
     const others = page.split("Or pick another world")[1].split('id="final-cta"')[0];
-    expect(others.match(/href="\/create\/[a-z-]+"/g)).toHaveLength(3);
+    expect(others.match(/href="\/create\/[a-z-]+"/g)).toHaveLength(STORIES.length - 1);
     expect(others).not.toContain('href="/create/dino-valley"');
   });
 

@@ -45,6 +45,71 @@ export type Story = {
 
 export const STORIES: Story[] = [
   {
+    slug: "new-year-countdown",
+    title: "The Great New Year Countdown",
+    titleRu: "Тайна новогодних часов",
+    tagline: "A clockwork owl, a stopped town clock, and the most magical countdown of the year.",
+    world: "a magical New Year's Eve in a snowy town",
+    cover: "🎆",
+    poster:
+      "outdoors on a snowy New Year's Eve night: the child stands in a festive town square in front of a tall old clock tower whose hands point almost to twelve, a small golden clockwork owl perched on their mittened hand, garlands of warm lights, gentle snowfall and the first fireworks high in the dark blue sky; the child's face is evenly lit by warm lantern light, calm and toward the camera",
+    theme: "from-indigo-700 via-violet-600 to-amber-500",
+    sparkles: ["🎆", "⭐", "🕛", "✨"],
+    outfit:
+      "a cosy midnight-blue winter coat with little gold star buttons, a cream knitted scarf, matching mittens and a knitted hat with a golden pompom",
+    music: {
+      prompt:
+        "Sparkling, magical New Year's Eve orchestral underscore for a children's movie. Starts with soft ticking-clock percussion and a music box, celesta and glockenspiel, " +
+        "light strings and pizzicato that build anticipation like a countdown, a bright joyful swell of brass and strings for the midnight fireworks, then a warm, tender ending. " +
+        "Instrumental only, no vocals, an original melody (no well-known songs), soft enough to sit under a narrator.",
+    },
+    question: "Can {name} start the great clock before midnight?",
+    scenes: [
+      {
+        key: "window",
+        prompt:
+          "on New Year's Eve at night the child kneels on a cushioned window seat in a warm living room decorated with paper streamers and garlands of lights, turning from the window to look toward the camera with quiet wonder; outside in the snowy dark a tiny golden clockwork owl taps on the glass",
+        caption: "On New Year's Eve, {name} was allowed to stay up late. Just before midnight, a tiny golden owl tapped on the window.",
+        ru: "В новогоднюю ночь {name} не ложился спать допоздна. Перед самой полночью в окно постучала крошечная золотая сова.",
+      },
+      {
+        key: "tower",
+        prompt:
+          "medium shot in a snowy town square at night: the child stands in the foreground facing the camera with a gentle, serious look, the small golden clockwork owl perched on their mittened hand, a tall old clock tower behind them with its clock face dark and stopped at five minutes to twelve",
+        caption: "\"The great town clock has stopped!\" hooted the owl. \"Without it, the New Year can't come. Will you help, {name}?\"",
+        ru: "«Большие городские часы остановились! — ухнула сова. — Без них Новый год не наступит. Поможешь, {name}?»",
+      },
+      {
+        key: "gears",
+        prompt:
+          "inside a huge clock tower full of giant slowly turning golden gears and warm lamplight: the child stands on a wooden walkway in a medium shot, calm face toward the camera, holding in both mittens a small shining golden gear shaped like a star, the owl perched on a beam nearby",
+        caption: "Inside the clock, among the giant golden gears, {name} found the one that was missing: a little gear shaped like a star.",
+        ru: "Внутри часов, среди огромных золотых шестерёнок, {name} нашёл ту, которой не хватало, — маленькую шестерёнку в форме звезды.",
+      },
+      {
+        key: "tick",
+        prompt:
+          "medium shot inside the clock tower: the child gently fits the star-shaped golden gear into the great clockwork, face calm and toward the camera, warm golden sparkles drifting up as the gears begin to turn again and the owl watches from the child's shoulder",
+        caption: "{name} fitted the star into place, and with a big TICK... TOCK... the clock hands began to move again.",
+        ru: "{name} вставил звёздочку на место, и с громким ТИК... ТАК... стрелки часов снова пошли.",
+      },
+      {
+        key: "countdown",
+        prompt:
+          "a festive snowy town square at night full of friendly families in winter clothes looking up at the glowing clock tower whose hands are almost at twelve; the child stands in front in a medium shot, calm face toward the camera, evenly lit by warm lantern light, holding a small paper lantern",
+        caption: "Everyone in the square counted together: ten, nine, eight... three, two, one!",
+        ru: "Вся площадь считала хором: десять, девять, восемь... три, два, один!",
+      },
+      {
+        key: "fireworks",
+        prompt:
+          "New Year's midnight: the child stands on a snowy hill above the little town in a medium shot, calm happy face toward the camera, evenly lit by warm light, the golden owl on their shoulder, big colourful fireworks blooming high in the night sky behind them",
+        caption: "Fireworks filled the sky, and the owl whispered: \"Happy New Year, {name}! Make a wish. It's going to be a wonderful year.\"",
+        ru: "Небо расцвело салютом, и сова прошептала: «С Новым годом, {name}! Загадай желание — этот год будет чудесным».",
+      },
+    ],
+  },
+  {
     slug: "christmas-helper",
     title: "Santa's Secret Helper",
     titleRu: "Секретный помощник Санты",

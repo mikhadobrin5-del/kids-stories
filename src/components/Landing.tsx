@@ -129,11 +129,18 @@ function StoryCard({ s }: { s: Story }) {
   );
 }
 
+/** The hero's three posters: two evergreen stories, and in front the season's story once its poster is painted. */
+function heroStack(): Story[] {
+  const by = (slug: string) => STORIES.find((s) => s.slug === slug && s.image);
+  const front = by("new-year-countdown") ?? by("christmas-helper");
+  return [by("space-explorer"), by("ocean-quest"), front].filter((s): s is Story => !!s);
+}
+
 export default function Landing({ open, story }: { open: boolean; story?: Story }) {
   const demo = sample();
   const start = story ? `/create/${story.slug}` : "#stories";
   const others = story ? STORIES.filter((s) => s.slug !== story.slug) : STORIES;
-  const stack = story ? [] : [STORIES[1], STORIES[2], STORIES[0]];
+  const stack = story ? [] : heroStack();
   return (
     <>
       {/* HERO: on a phone the poster comes first, so the child's face is on screen with the headline and the button. */}
