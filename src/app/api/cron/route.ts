@@ -1,5 +1,5 @@
 import { timingSafeEqual } from "node:crypto";
-import { creditsToRemind } from "@/lib/credits";
+import { creditsToRemind, markReminded } from "@/lib/credits";
 import { falProvider } from "@/lib/fal-provider";
 import { flagIfLate } from "@/lib/delivery";
 import { flushOutbox } from "@/lib/fulfil";
@@ -33,12 +33,21 @@ function authorized(request: Request): boolean {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-/** Queues and sends the reminder of every code due one (each is marked reminded first, so it goes out once). */
+/**
+ * Queues and sends the reminder of every code due one. It is queued before the code is marked reminded (the outbox
+ * keeps one per order, so a repeat sends nothing more), and one order's failure doesn't hold up the others: what
+ * fails here is picked up by the next run.
+ */
 async function remindCredits(): Promise<number> {
   let n = 0;
-  for (const { source } of await creditsToRemind()) {
-    const r = await updateOrder(source, (o) => (o.erasedAt ? null : { ...o, outbox: withEmail(o, "customer-credit-reminder") }));
-    if (r?.changed) n += await flushOutbox(source);
+  for (const { id, source } of await creditsToRemind()) {
+    try {
+      const r = await updateOrder(source, (o) => (o.erasedAt ? null : { ...o, outbox: withEmail(o, "customer-credit-reminder") }));
+      await markReminded(id);
+      if (r?.changed) n += await flushOutbox(source);
+    } catch (e) {
+      console.error(`order ${source}: code reminder`, e);
+    }
   }
   return n;
 }

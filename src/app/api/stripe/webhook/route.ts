@@ -134,9 +134,15 @@ function newCreditFor(o: Order): Order["credit"] {
 /**
  * Stores the paid order's code with its movies (a pack's first movie is this order), and a gift's card links.
  * Idempotent; throws if it can't be stored, so the event fails and Stripe retries it.
+ *
+ * A refund may land while the code is being stored, and finds nothing to revoke yet. So the order is read again once
+ * the code is there: refunded by then, the code stops here; refunded later, the refund itself finds the code. A
+ * retried event does the same for a code stored just before a crash.
  */
 async function issuePaidCredit(o: Order | null, livemode: boolean): Promise<void> {
-  if (!o?.credit || !PAID.has(o.status) || !o.paidAt) return;
+  if (!o?.credit) return;
+  if (o.status === "refunded") return void (await revokeCredit(o.credit.code));
+  if (!PAID.has(o.status) || !o.paidAt) return;
   const pack = o.offer === "pack3";
   await issueCredit(o.credit.code, {
     v: 1,
@@ -151,6 +157,7 @@ async function issuePaidCredit(o: Order | null, livemode: boolean): Promise<void
     revokedAt: null,
     livemode,
   });
+  if ((await getOrder(o.id))?.status === "refunded") return void (await revokeCredit(o.credit.code));
   if (o.credit.card && o.credit.manage) await linkGift(o.id, o.credit.card, o.credit.manage);
 }
 

@@ -151,7 +151,10 @@ describe("codes (tasks 14–15)", () => {
     await credits.issueCredit(soon, credit({ source: "o-soon" }));
     await credits.issueCredit(later, credit({ expiresAt: "2028-06-01T00:00:00.000Z" }));
     await credits.issueCredit(spent, credit({ movies: 1 }));
-    expect((await credits.creditsToRemind(now)).map((x) => x.source)).toEqual(["o-soon"]);
+    const due = await credits.creditsToRemind(now);
+    expect(due.map((x) => x.source)).toEqual(["o-soon"]);
+    expect((await credits.creditsToRemind(now)).length).toBe(1); // not queued yet (a failed run): still due
+    await credits.markReminded(due[0].id);
     expect(await credits.creditsToRemind(now)).toEqual([]); // never twice
     const forgotten = credits.newCode("pack");
     await credits.issueCredit(forgotten, credit());
@@ -175,6 +178,26 @@ describe("a pack pays its first movie and gives a code for two more (task 14)", 
     await signed("refund.created", { object: "refund", id: "re_1", amount: 7900, currency: "usd", status: "succeeded", payment_intent: `pi_${order.id.slice(0, 6)}`, metadata: { order_id: order.id } });
     expect((await getOrder(order.id))!.status).toBe("refunded");
     expect((await credits.creditFor(code))!.revokedAt).not.toBeNull();
+  });
+
+  it("a refund that lands before the code is stored still stops it", async () => {
+    const order = await orderForDraft("0123456789abcdef0124", { ...base, offer: "pack3" }, "v1", new Date(), 7900);
+    const refund = () =>
+      signed("refund.created", { object: "refund", id: "re_2", amount: 7900, currency: "usd", status: "succeeded", payment_intent: `pi_${order.id.slice(0, 6)}`, metadata: { order_id: order.id } });
+    const set = store.set.bind(store);
+    let raced = false;
+    vi.spyOn(store, "set").mockImplementation(async (key, ...rest) => {
+      if (key.startsWith("credit:") && !raced) {
+        raced = true;
+        await refund(); // the order is paid, its code isn't stored yet
+      }
+      return set(key, ...rest);
+    });
+    expect((await paid(order.id, 7900)).status).toBe(200);
+    expect(raced).toBe(true);
+    const o = (await getOrder(order.id))!;
+    expect(o.status).toBe("refunded");
+    expect((await credits.creditFor(o.credit!.code))!.revokedAt).not.toBeNull();
   });
 });
 

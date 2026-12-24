@@ -66,18 +66,20 @@ export const expiryFrom = (paidAt: Date) => {
 };
 const ttlFor = (c: Credit) => Math.max(3600, Math.ceil((Date.parse(c.expiresAt) - Date.now()) / 1000) + 90 * 24 * 3600);
 
-async function read(code: string): Promise<{ raw: string; credit: Credit } | null> {
-  const raw = await kv().get(KEY(code));
+async function read(key: string): Promise<{ raw: string; credit: Credit } | null> {
+  const raw = await kv().get(key);
   return raw ? { raw, credit: JSON.parse(raw) as Credit } : null;
 }
 
-async function edit(code: string, change: (c: Credit) => Credit | null): Promise<{ credit: Credit; changed: boolean } | null> {
+const edit = (code: string, change: (c: Credit) => Credit | null) => editKey(KEY(code), change);
+
+async function editKey(key: string, change: (c: Credit) => Credit | null): Promise<{ credit: Credit; changed: boolean } | null> {
   for (let i = 0; i < 20; i++) {
-    const cur = await read(code);
+    const cur = await read(key);
     if (!cur) return null;
     const next = change(structuredClone(cur.credit));
     if (!next) return { credit: cur.credit, changed: false };
-    if (await kv().cas(KEY(code), cur.raw, JSON.stringify(next))) return { credit: next, changed: true };
+    if (await kv().cas(key, cur.raw, JSON.stringify(next))) return { credit: next, changed: true };
     await new Promise((r) => setTimeout(r, Math.random() * 40));
   }
   throw new Error("credit: too many concurrent updates");
@@ -103,7 +105,7 @@ export async function issueCredit(code: string, c: Credit): Promise<void> {
 }
 
 export async function creditFor(code: string): Promise<Credit | null> {
-  return (await read(code))?.credit ?? null;
+  return (await read(KEY(code)))?.credit ?? null;
 }
 
 export type UseResult = "ok" | "unknown" | "expired" | "used_up" | "revoked";
@@ -153,30 +155,31 @@ export async function forgetCreditEmail(code: string): Promise<void> {
   await edit(code, (c) => (c.email ? { ...c, email: "" } : null));
 }
 
+const needsReminder = (c: Credit, now: number) => {
+  const left = Date.parse(c.expiresAt) - now;
+  return !c.revokedAt && !c.remindedAt && !!c.email && remaining(c) > 0 && left > 0 && left <= REMIND_DAYS * 86_400_000;
+};
+
 /**
- * Credits with movies left that run out within REMIND_DAYS and haven't been reminded: each is marked reminded
- * (atomically, so two cron runs never both send) and returned with the order whose outbox sends the reminder.
+ * Credits with movies left that run out within REMIND_DAYS and haven't been reminded, with the order whose outbox
+ * sends the reminder. Reading marks nothing: queue the email first (the outbox holds it once, whoever queues it),
+ * then markReminded, so a failure in between is made up for by the next run.
  */
-export async function creditsToRemind(now = Date.now()): Promise<{ source: string; credit: Credit }[]> {
+export async function creditsToRemind(now = Date.now()): Promise<{ id: string; source: string }[]> {
   const raw = await kv().get(LIST);
   const hashes = raw ? (JSON.parse(raw) as string[]) : [];
-  const due: { source: string; credit: Credit }[] = [];
-  for (const h of hashes) {
-    const key = `credit:${h}`;
-    for (let i = 0; i < 5; i++) {
-      const cur = await kv().get(key);
-      if (!cur) break;
-      const c = JSON.parse(cur) as Credit;
-      const left = Date.parse(c.expiresAt) - now;
-      if (c.revokedAt || c.remindedAt || !c.email || !remaining(c) || left <= 0 || left > REMIND_DAYS * 86_400_000) break;
-      const next = { ...c, remindedAt: new Date(now).toISOString() };
-      if (await kv().cas(key, cur, JSON.stringify(next))) {
-        due.push({ source: c.source, credit: next });
-        break;
-      }
-    }
+  const due: { id: string; source: string }[] = [];
+  for (const id of hashes) {
+    const raw = await kv().get(`credit:${id}`);
+    const c = raw ? (JSON.parse(raw) as Credit) : null;
+    if (c && needsReminder(c, now)) due.push({ id, source: c.source });
   }
   return due;
+}
+
+/** The reminder is safely in the order's outbox: this credit (its id from creditsToRemind) is done. */
+export async function markReminded(id: string, now = new Date()): Promise<void> {
+  await editKey(`credit:${id}`, (c) => (c.remindedAt ? null : { ...c, remindedAt: now.toISOString() }));
 }
 
 // ——— Gift cards (task 15): the QR link on the card and the buyer's key for replacing a lost card ———
