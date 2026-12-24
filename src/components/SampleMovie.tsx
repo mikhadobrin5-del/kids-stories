@@ -19,11 +19,27 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
   const ref = useRef<HTMLVideoElement>(null);
   const [muted, setMuted] = useState(true);
   const [started, setStarted] = useState(false);
+  const retried = useRef(false);
+  const onScreen = useRef(false);
+
+  // The film once failed to load on a slow connection and stayed a poster for good: it gets one more try by itself,
+  // and a fresh one with every tap.
+  const retry = () => {
+    if (retried.current) return;
+    retried.current = true;
+    ref.current?.load();
+    if (onScreen.current && shouldAutoplay())
+      ref.current?.play().then(
+        () => setStarted(true),
+        () => undefined,
+      );
+  };
 
   useEffect(() => {
     const v = ref.current;
     if (!v || !shouldAutoplay() || !("IntersectionObserver" in window)) return;
     const io = new IntersectionObserver(([e]) => {
+      onScreen.current = e.isIntersecting;
       if (e.isIntersecting) {
         v.play()
           .then(() => setStarted(true))
@@ -37,6 +53,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
   const toggleSound = () => {
     const v = ref.current;
     if (!v) return;
+    if (v.error) v.load();
     v.muted = !muted;
     setMuted(!muted);
     if (v.paused)
@@ -58,6 +75,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
         playsInline
         preload="none"
         aria-label={title}
+        onError={retry}
         crossOrigin={/^https?:/.test(sample.captions) ? "anonymous" : undefined /* only captions from another address need it */}
       >
         {sample.captions && <track kind="captions" src={sample.captions} srcLang="en" label="English" default />}
