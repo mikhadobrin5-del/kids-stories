@@ -57,6 +57,12 @@ export async function POST(request: Request) {
       outbox: [...o.outbox, outboxItem("studio-new-order"), outboxItem("customer-paid")],
     }));
     if (!r.moved) {
+      // The same request sent twice at once: the other one ordered this movie with this very code, and its use of
+      // the code is the one both asked for. Giving it back would make the paid movie free.
+      if (r.order && PAID.has(r.order.status) && r.order.paidWith === codeRef(code)) {
+        await finish(order.id, order.email);
+        return Response.json(done);
+      }
       await giveBackCredit(code, order.id);
       return Response.json({ error: "This movie can't be ordered right now. Please reload the page.", code: "state" }, { status: 409 });
     }

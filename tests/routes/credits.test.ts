@@ -245,6 +245,25 @@ describe("a code pays for a preview's movie (tasks 14–15)", () => {
     expect((await POST(post("/api/credits/redeem", body(code)))).status).toBe(200); // the same request again...
     expect((await listOrderIds("paid")).ids).toEqual([orderId]); // ...finishes what the first one started
 
+    const twice = credits.newCode("gift");
+    await credits.issueCredit(twice, credit({ kind: "gift", movies: 1, used: [] }));
+    await updateOrder(orderId, (x) => ({ ...x, status: "checkout", paidWith: null })); // pretend it is a new order
+    // The same request arrives again while the first is between taking the movie and marking the order paid.
+    const cas = store.cas.bind(store);
+    let second: Promise<Response> | null = null;
+    vi.spyOn(store, "cas").mockImplementation(async (key, prev, next, ...rest) => {
+      if (!second && key === `order:${orderId}` && next && JSON.parse(next).status === "paid") {
+        second = POST(post("/api/credits/redeem", body(twice)));
+        await second;
+      }
+      return cas(key, prev, next, ...rest);
+    });
+    const first = await POST(post("/api/credits/redeem", body(twice)));
+    expect(second).not.toBeNull();
+    expect([first.status, (await second!).status]).toEqual([200, 200]);
+    expect(credits.remaining((await credits.creditFor(twice))!)).toBe(0); // one movie, one use: nothing is given back
+    vi.mocked(store.cas).mockRestore();
+
     const other = credits.newCode("gift");
     await credits.issueCredit(other, credit({ kind: "gift", movies: 1, used: [{ order: "x", at: "2026-12-02T00:00:00.000Z" }] }));
     await updateOrder(orderId, (x) => ({ ...x, status: "checkout", paidWith: null })); // pretend it is a new order
