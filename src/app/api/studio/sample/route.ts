@@ -3,7 +3,8 @@ import { notSubmitted } from "@/lib/budget";
 import { COMPOSE_MODEL, inspectMedia, resultUrl } from "@/lib/fal-provider";
 import { admit, guard } from "@/lib/guard";
 import { cleanName } from "@/lib/names";
-import { COST, composeTracks, filmCaptions, qcVerdict } from "@/lib/production";
+import { fitMusic } from "@/lib/music-fit";
+import { COST, SHOT_MS, composeTracks, filmCaptions, qcVerdict } from "@/lib/production";
 import { isRef, toUrl } from "@/lib/storage";
 import { type Story, getStory, personalize } from "@/lib/stories";
 import { isStudio } from "@/lib/studio";
@@ -41,9 +42,17 @@ export async function POST(request: Request) {
     return Response.json({ error: "Needs the story (with its soundtrack), the name, and one finished shot and narrated line per scene." }, { status: 400 });
   }
   const fal = falClient();
+  let fitted: string;
+  try {
+    fitted = await fitMusic(music, n * SHOT_MS);
+  } catch (e) {
+    console.error("sample soundtrack failed", e);
+    await ticket.giveBack(); // nothing was sent to the composer
+    return Response.json({ error: "The soundtrack couldn't be prepared. Please try again." }, { status: 502 });
+  }
   let requestId: string;
   try {
-    ({ request_id: requestId } = await fal.queue.submit(COMPOSE_MODEL, { input: composeTracks(clips, lines, music) }));
+    ({ request_id: requestId } = await fal.queue.submit(COMPOSE_MODEL, { input: composeTracks(clips, lines, fitted) }));
   } catch (e) {
     console.error("sample compose submit failed", e);
     if (notSubmitted(e)) await ticket.giveBack();

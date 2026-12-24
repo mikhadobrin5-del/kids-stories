@@ -133,6 +133,8 @@ export interface Provider {
   discard(ref: string): Promise<void>;
   /** A URL the provider can fetch, for a reference. */
   url(ref: string): Promise<string>;
+  /** The soundtrack cut to the movie's length (the composer plays whatever it gets to the end). */
+  music(url: string, ms: number): Promise<string>;
   inspect(url: string): Promise<MediaInfo>;
 }
 
@@ -399,7 +401,8 @@ const starts = (count: number, ms?: number[]) => {
 
 /**
  * The compose request: clips back to back, each narrated line half a second into its shot, music under all.
- * `ms` gives each shot's length (the outro is shorter); 10 seconds each when not given.
+ * `ms` gives each shot's length (the outro is shorter); 10 seconds each when not given. The composer ignores an
+ * audio track's `duration`, so `music` must already be cut to the film's length (src/lib/music-fit.ts).
  */
 export function composeTracks(clips: string[], lines: string[], music: string | null, ms?: number[]) {
   const { at, total } = starts(clips.length, ms);
@@ -647,7 +650,7 @@ export async function advance(orderId: string, provider: Provider, now = Date.no
         photos: kind === "still" ? await Promise.all(fresh.photoRefs.map((r) => provider.url(r))) : undefined,
         clips: kind === "master" ? await Promise.all(fp.shots.map((x) => provider.url(x.clip.ref))) : undefined,
         lines: kind === "master" ? await Promise.all(fp.shots.map((x) => provider.url(x.line.ref))) : undefined,
-        music: kind === "master" ? (story?.music?.url ?? null) : undefined,
+        music: kind === "master" ? (story?.music?.url ? await provider.music(story.music.url, fp.shots.reduce((a, x) => a + shotMs(x), 0)) : null) : undefined,
       });
     } catch (e) {
       did.push(`${kind} ${shot}: inputs unavailable (${(e as Error).message})`);

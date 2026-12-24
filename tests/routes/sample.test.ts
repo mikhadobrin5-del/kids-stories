@@ -30,6 +30,7 @@ const { fal, calls } = vi.hoisted(() => {
   };
   return { fal, calls };
 });
+vi.mock("@/lib/music-fit", () => ({ fitMusic: async (url: string, ms: number) => `${url}#${ms}` })); // see music-fit.test.ts
 vi.mock("@/lib/ai", async (orig) => ({ ...(await orig<typeof import("@/lib/ai")>()), falClient: () => fal }));
 
 import { GET, POST } from "@/app/api/studio/sample/route";
@@ -69,7 +70,7 @@ describe("studio sample movie", () => {
     expect(tracks.picture.map((k) => k.url)).toEqual(clips);
     expect(tracks.picture.map((k) => k.timestamp)).toEqual(clips.map((_, i) => i * 10_000));
     expect(tracks.narration.map((k) => k.timestamp)).toEqual(lines.map((_, i) => i * 10_000 + 500));
-    expect(tracks.music[0].url).toBe(story.music!.url);
+    expect(tracks.music[0].url).toBe(`${story.music!.url}#${clips.length * 10_000}`); // cut to the film's length
     const vtt = await calls.upload[0].text();
     expect(vtt.startsWith("WEBVTT")).toBe(true);
     expect(vtt).toContain(story.scenes[0].caption.replaceAll("{name}", "Max"));

@@ -1,6 +1,7 @@
 import "server-only";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { IMAGE_MODEL, VIDEO_MODEL, VOICE_MODEL, falClient, firstAudioUrl, firstImageUrl, firstVideoUrl } from "@/lib/ai";
+import { fitMusic } from "@/lib/music-fit";
 import type { JobKind, MediaInfo, Provider } from "@/lib/production";
 import { eraseStored, keepOrderFile, toUrl } from "@/lib/storage";
 
@@ -70,6 +71,7 @@ export function falProvider(orderId: string): Provider {
     keep: (id, name, url, ext) => keepOrderFile(id, name, url, ext),
     discard: (ref) => eraseStored([ref]).then(() => undefined),
     url: (ref) => toUrl(ref, 6 * 3600),
+    music: fitMusic,
     inspect: inspectMedia,
   };
 }

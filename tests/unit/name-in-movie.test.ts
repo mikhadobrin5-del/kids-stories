@@ -66,6 +66,7 @@ function fake() {
     keep: vi.fn(async (_o: string, name: string, url: string) => `${url}#${name}`),
     discard: vi.fn(async () => undefined),
     url: vi.fn(async (ref: string) => ref),
+    music: async (u) => u,
     inspect: vi.fn(async (): Promise<MediaInfo> => ({ container: "mp4", codec: "h264", duration: (N * SHOT_MS + 5_000) / 1000, width: 1472, height: 624, fps: 24, audioCodec: "aac" })),
   };
   const finish = () => {

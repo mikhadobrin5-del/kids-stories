@@ -417,6 +417,7 @@ describe("erasing an order (task 06)", () => {
       },
       discard: (ref) => eraseStored([ref]).then(() => undefined),
       url: async (r) => r,
+      music: async (u) => u,
       inspect: async () => good,
     };
     await advance(id, provider); // submits every clip and line
@@ -447,6 +448,7 @@ describe("erasing an order (task 06)", () => {
       },
       discard: (ref) => eraseStored([ref]).then(() => undefined),
       url: async (r) => r,
+      music: async (u) => u,
       inspect: async () => ({ container: "mp4", codec: "h264", duration: 50, width: 1472, height: 624, fps: 24, audioCodec: "aac" }),
     };
     await advance(id, provider);
@@ -525,6 +527,7 @@ describe("erasing an order (task 06)", () => {
       },
       discard: (ref) => eraseStored([ref]).then(() => undefined),
       url: async (r) => r,
+      music: async (u) => u,
       inspect: async () => {
         throw new Error("metadata service down");
       },

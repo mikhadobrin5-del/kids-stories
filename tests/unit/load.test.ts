@@ -112,6 +112,7 @@ function provider(rnd: () => number) {
     }),
     discard: vi.fn(async () => undefined),
     url: vi.fn(async (ref: string) => ref),
+    music: async (u) => u,
     inspect: vi.fn(async () => GOOD),
   };
   /** Finishes every pending job; returns how many finished per order (one webhook each). */

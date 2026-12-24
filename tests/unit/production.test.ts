@@ -60,6 +60,7 @@ function fake(prefix = "req") {
     keep: vi.fn(async (_o: string, name: string, url: string) => `${url}#${name}`),
     discard: vi.fn(async () => undefined),
     url: vi.fn(async (ref: string) => ref),
+    music: async (u) => u,
     inspect: vi.fn(async () => GOOD),
   };
   const finish = (kind?: JobKind, state: "done" | "failed" = "done", transient = true) => {
