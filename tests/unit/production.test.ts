@@ -318,10 +318,11 @@ describe("production queue (task 05)", () => {
 
   it("needs the story's soundtrack: without it, production doesn't start (Codex review, stage 3 round 4)", async () => {
     const dino = getStory("dino-valley")!;
-    expect(dino.music?.url).toBeFalsy(); // not composed yet
+    const url = dino.music!.url;
+    delete dino.music!.url; // as for a new story whose music isn't composed yet
     const { id } = await orderForDraft("fedcba9876543210fedc", { ...content, story: "dino-valley", sceneRefs: dino.scenes.map((_, i) => `https://v3.fal.media/files/d${i}.jpg`) }, "v1");
     await transition(id, ["checkout"], "paid", "test");
-    const r = await startProduction(id);
+    const r = await startProduction(id).finally(() => (dino.music!.url = url));
     expect(r.ok).toBe(false);
     expect(r.error).toContain("no soundtrack yet");
   });
