@@ -1,7 +1,6 @@
 import { MUSIC_MODEL, falClient, falRun, firstAudioUrl } from "@/lib/ai";
 import { COST_CENTS } from "@/lib/budget";
 import { admit, guard } from "@/lib/guard";
-import { storeResult } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
 export const maxDuration = 300;
@@ -28,8 +27,8 @@ export async function POST(request: Request) {
     });
     const url = firstAudioUrl(r.data);
     if (!url) throw new Error("no audio");
-    const ref = await storeResult(url, r.requestId, "mp3");
-    return Response.json({ url: `/api/media?ref=${encodeURIComponent(ref)}`, ref });
+    // Not copied into our bucket's previews/ (cleared after 31 days): this address is the one to pin, and it stays.
+    return Response.json({ url });
   } catch (e) {
     console.error("music failed", e);
     return Response.json({ error: "The composer is busy. Please try again in a minute." }, { status: 502 });

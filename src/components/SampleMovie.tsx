@@ -20,6 +20,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
   const [muted, setMuted] = useState(true);
   const [started, setStarted] = useState(false);
   const retried = useRef(false);
+  const onScreen = useRef(false);
 
   // The film once failed to load on a slow connection and stayed a poster for good: it gets one more try by itself,
   // and a fresh one with every tap.
@@ -27,7 +28,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
     if (retried.current) return;
     retried.current = true;
     ref.current?.load();
-    if (shouldAutoplay())
+    if (onScreen.current && shouldAutoplay())
       ref.current?.play().then(
         () => setStarted(true),
         () => undefined,
@@ -38,6 +39,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
     const v = ref.current;
     if (!v || !shouldAutoplay() || !("IntersectionObserver" in window)) return;
     const io = new IntersectionObserver(([e]) => {
+      onScreen.current = e.isIntersecting;
       if (e.isIntersecting) {
         v.play()
           .then(() => setStarted(true))
