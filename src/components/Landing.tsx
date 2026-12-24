@@ -3,8 +3,8 @@ import PackPrice from "@/components/PackPrice";
 import SampleMovie from "@/components/SampleMovie";
 import StickyCta from "@/components/StickyCta";
 import { GIFTS_ENABLED, MOVIE, MOVIE_POINTS, OFFERS, PACK_ENABLED, usd } from "@/lib/offers";
-import { sample } from "@/lib/sample";
 import { CLOSED_NOTE } from "@/lib/sales";
+import { siteFile, siteSample } from "@/lib/site-files";
 import { STORIES, type Story } from "@/lib/stories";
 
 // The landing page (audit task 09, section 03): one main button, the promise in two or three lines, the price and the
@@ -77,7 +77,7 @@ function Poster({ story, className = "", main = false }: { story: Story; classNa
         {story.image ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={story.image}
+            src={siteFile(story.image)}
             alt={main ? `${story.title}: a child as the hero` : ""}
             width={600}
             height={800}
@@ -104,7 +104,7 @@ function StoryCard({ s }: { s: Story }) {
         {s.image ? (
           // eslint-disable-next-line @next/next/no-img-element
           <img
-            src={s.image}
+            src={siteFile(s.image)}
             alt={`${s.title}: a child as the hero`}
             width={600}
             height={750}
@@ -138,7 +138,7 @@ function heroStack(): Story[] {
 }
 
 export default function Landing({ open, story }: { open: boolean; story?: Story }) {
-  const demo = sample();
+  const demo = siteSample();
   const start = story ? `/create/${story.slug}` : "#stories";
   const others = story ? STORIES.filter((s) => s.slug !== story.slug) : STORIES;
   const stack = story ? [] : heroStack();

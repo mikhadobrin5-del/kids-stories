@@ -2,6 +2,7 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 import Landing from "@/components/Landing";
 import { sales } from "@/lib/sales";
+import { siteFile } from "@/lib/site-files";
 import { STORIES, getStory } from "@/lib/stories";
 
 // A story's own landing page, for ads (audit task 09): the headline, the first picture and the story match the ad,
@@ -23,7 +24,7 @@ export async function generateMetadata({ params }: PageProps<"/story/[slug]">): 
     openGraph: {
       title,
       description,
-      ...(story.image ? { images: [{ url: story.image }] } : {}),
+      ...(story.image ? { images: [{ url: siteFile(story.image) }] } : {}),
     },
   };
 }

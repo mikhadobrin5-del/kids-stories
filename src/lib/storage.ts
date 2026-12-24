@@ -1,5 +1,5 @@
 import "server-only";
-import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { falClient, isFalUrl } from "@/lib/ai";
 
@@ -11,6 +11,8 @@ import { falClient, isFalUrl } from "@/lib/ai";
 const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3|wav)$/;
 // A paid order's files. Never accepted from a browser (isRef rejects them): only the server makes and reads them.
 const ORDER_KEY = /^orders\/ord_[0-9a-f]{20}\/[a-z0-9-]{1,60}\.(jpg|png|webp|mp4|mp3)$/;
+// The site's own pictures and sample film (src/lib/site-files.ts). No lifecycle rule covers site/, so they stay.
+const SITE_KEY = /^site\/[0-9a-f]{16}\.(jpg|png|webp|mp4|vtt)$/;
 /** A fal request id, as preview jobs are named in the bucket. */
 export const JOB_ID = /^[0-9a-f-]{16,64}$/;
 export const isOrderRef = (ref: unknown): boolean => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
@@ -44,7 +46,7 @@ export function readPhotoRefs(body: { photoRefs?: unknown; photoRef?: unknown } 
   return refs as string[];
 }
 
-const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mp3: "audio/mpeg", wav: "audio/wav" };
+const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", webp: "image/webp", mp4: "video/mp4", mp3: "audio/mpeg", wav: "audio/wav", vtt: "text/vtt; charset=utf-8" };
 
 async function put(key: string, body: Uint8Array, contentType: string): Promise<string> {
   const store = b2()!;
@@ -93,6 +95,24 @@ export async function keepOrderFile(orderId: string, name: string, url: string, 
   const key = `orders/${orderId}/${name}.${ext}`;
   if (!ORDER_KEY.test(key)) throw new Error(`bad order file name: ${key}`);
   return put(key, new Uint8Array(await r.arrayBuffer()), TYPES[ext]);
+}
+
+/** One of the site's own files from our bucket (copied there from `source` the first time), as a b2 reference. */
+export async function keepSiteFile(name: string, source: string): Promise<string> {
+  const store = b2();
+  const key = `site/${name}`;
+  if (!store || !SITE_KEY.test(key)) throw new Error(`site file: ${store ? "bad name" : "B2 is not configured"}`);
+  const there = await store.client.send(new HeadObjectCommand({ Bucket: store.bucket, Key: key })).then(
+    () => true,
+    (e: { name?: string; $metadata?: { httpStatusCode?: number } }) => {
+      if (e.name === "NotFound" || e.$metadata?.httpStatusCode === 404) return false;
+      throw e;
+    },
+  );
+  if (there) return `b2:${key}`;
+  const r = await fetch(source);
+  if (!r.ok) throw new Error(`fetch site file failed: ${r.status}`);
+  return put(key, new Uint8Array(await r.arrayBuffer()), TYPES[name.split(".").pop()!]);
 }
 
 /** A URL that fal (or a browser, or an email) can fetch. B2 objects get a signed URL (optionally as a download). */
