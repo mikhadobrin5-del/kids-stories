@@ -120,6 +120,8 @@ export const STORIES: Story[] = [
     tagline: "A balloon at the window, a bakery in the clouds, and a candle only a birthday wish can light.",
     world: "a birthday adventure in a bakery above the clouds",
     cover: "🎈",
+    // Painted 2026-12-24 on Preview from the reference child (fal keeps it 30 days: copy into B2 once configured).
+    image: "https://v3b.fal.media/files/b/0ab7aeee/zu1PsYATReZy6EZoPIdCT_15dbb41428054b77b88d1dfe38174bc0.jpg",
     poster:
       "outdoors high above fluffy white clouds on a bright sunny morning: the child floats gently holding the string of a big sky-blue balloon with a golden ribbon, a whimsical bakery made of clouds with a giant sparkling birthday cake in the background, colourful balloons and confetti in the air; the child's face is evenly lit by soft morning sun, calm and toward the camera",
     theme: "from-sky-500 via-pink-400 to-amber-300",
@@ -130,6 +132,8 @@ export const STORIES: Story[] = [
         "Joyful, bouncy birthday celebration underscore for a children's movie. Ukulele, pizzicato strings, glockenspiel and light hand claps for a happy morning, " +
         "a floating, dreamy section with celesta and harp for flying up with a balloon, a bright festive swell of brass and strings when a magic candle lights, then a warm, happy ending. " +
         "Instrumental only, no vocals, an original melody (no well-known songs, not the birthday song), soft enough to sit under a narrator.",
+      // Composed 2026-12-24 (ElevenLabs Music, 90 s, stored on fal without expiry).
+      url: "https://v3b.fal.media/files/b/0ab7aeed/CNHscO_RUUCR4OrYKJ2nH_music_generated.mp3",
     },
     question: "Where will the birthday balloon take {name}?",
     scenes: [
