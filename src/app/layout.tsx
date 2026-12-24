@@ -2,6 +2,7 @@ import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { Fredoka, Nunito } from "next/font/google";
 import { BRAND, COMPANY, GIFTS_ENABLED, SUPPORT_EMAIL } from "@/lib/offers";
+import { sales } from "@/lib/sales";
 import "./globals.css";
 
 const nunito = Nunito({ variable: "--font-nunito", subsets: ["latin", "cyrillic"] });
@@ -72,7 +73,7 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Link href="/order" className="hover:text-foreground">
                 Find my order
               </Link>
-              {GIFTS_ENABLED && (
+              {GIFTS_ENABLED && sales().open && (
                 <Link href="/gift" className="hover:text-foreground">
                   Give as a gift
                 </Link>

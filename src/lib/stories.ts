@@ -64,7 +64,7 @@ export const STORIES: Story[] = [
         "Sparkling, magical New Year's Eve orchestral underscore for a children's movie. Starts with soft ticking-clock percussion and a music box, celesta and glockenspiel, " +
         "light strings and pizzicato that build anticipation like a countdown, a bright joyful swell of brass and strings for the midnight fireworks, then a warm, tender ending. " +
         "Instrumental only, no vocals, an original melody (no well-known songs), soft enough to sit under a narrator.",
-      // Composed 2026-12-23 (ElevenLabs Music, 90 s). Copy into our bucket once B2 is configured (fal keeps it 30 days).
+      // Composed 2026-12-23 (ElevenLabs Music, 90 s, stored on fal without expiry).
       url: "https://v3b.fal.media/files/b/0ab7857d/ztYJEkAzB0RdGSj0srY30_music_generated.mp3",
     },
     question: "Can {name} start the great clock before midnight?",

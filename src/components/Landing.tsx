@@ -353,7 +353,7 @@ export default function Landing({ open, story }: { open: boolean; story?: Story 
             Find my order
           </Link>
         </div>
-        {GIFTS_ENABLED && (
+        {GIFTS_ENABLED && open && (
           <div className="card mt-3 flex flex-col items-center justify-between gap-3 p-5 text-center sm:flex-row sm:text-left">
             <p className="font-extrabold">🎁 Want to give one to another family?</p>
             <Link href="/gift" className="btn btn-ghost w-full sm:w-auto">
