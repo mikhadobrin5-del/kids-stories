@@ -58,7 +58,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
         playsInline
         preload="none"
         aria-label={title}
-        crossOrigin={sample.captions ? "anonymous" : undefined}
+        crossOrigin={/^https?:/.test(sample.captions) ? "anonymous" : undefined /* only captions from another address need it */}
       >
         {sample.captions && <track kind="captions" src={sample.captions} srcLang="en" label="English" default />}
       </video>

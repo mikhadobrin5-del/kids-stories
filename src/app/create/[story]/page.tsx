@@ -3,6 +3,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import Wizard from "@/components/Wizard";
 import { sales } from "@/lib/sales";
+import { siteFile } from "@/lib/site-files";
 import { STORIES, getStory } from "@/lib/stories";
 
 export function generateStaticParams() {
@@ -39,7 +40,7 @@ export default async function CreatePage(props: PageProps<"/create/[story]">) {
           {story.image ? (
             // eslint-disable-next-line @next/next/no-img-element
             <img
-              src={story.image}
+              src={siteFile(story.image)}
               alt=""
               className="h-20 w-16 shrink-0 rounded-2xl object-cover shadow-lg ring-2 ring-white/60 sm:h-24 sm:w-20"
             />
