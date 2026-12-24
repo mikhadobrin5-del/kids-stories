@@ -5,6 +5,16 @@ import { fal } from "@fal-ai/client";
 // Nano Banana 2.1 (Oct 2026): about $0.04 per 1K image, half of Nano Banana 2, and better at keeping a person's identity.
 export const IMAGE_MODEL = process.env.FAL_IMAGE_MODEL || "google/nano-banana-2.1/edit";
 
+// Every fal call carries these: generated files expire after 30 days on fal's side too (our policy deletes
+// previews within 31 days), and tags let fal's usage dashboard show what each kind of call costs.
+// Tags never carry a child's details.
+export function falRun(kind: string, pot: "free" | "studio") {
+  return {
+    storageSettings: { expiresIn: "30d" as const },
+    tags: { kind, pot, env: process.env.VERCEL_ENV ?? "local" },
+  };
+}
+
 let configured = false;
 export function falClient() {
   if (!process.env.FAL_KEY) throw new Error("FAL_KEY is not set");
@@ -159,6 +169,20 @@ export function clipPrompt(scene: string, look: Look = "real", age: number | nul
   return (
     `Gentle cinematic camera push-in. ${scene}. The hero moves naturally, smiles and looks around with wonder; ` +
     "soft ambient motion in the background. Keep the hero's face exactly the same throughout. " +
+    (age !== null ? `The hero is ${ageLabel(age)} old: keep their age, size and proportions; they must not grow older. ` : "") +
+    (look === "real" ? "Live-action family film look." : "3D animated family film look.")
+  );
+}
+
+/**
+ * The movie's last shot (task 12): the final scene settles while the dedication is read. Calm on purpose: no waving,
+ * grins or turned heads, the moments where the face drifts most (likeness test, Dec 2026).
+ */
+export function outroClipPrompt(scene: string, look: Look = "real", age: number | null = null): string {
+  return (
+    `Slow, gentle cinematic camera pull-back. ${scene}. The story settles into a calm, warm ending: the hero stays ` +
+    "still and looks softly toward the camera with a calm, gentle expression; only soft ambient motion around them. " +
+    "Keep the hero's face exactly the same throughout. " +
     (age !== null ? `The hero is ${ageLabel(age)} old: keep their age, size and proportions; they must not grow older. ` : "") +
     (look === "real" ? "Live-action family film look." : "3D animated family film look.")
   );

@@ -2,11 +2,20 @@
 
 import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { MAX_PHOTOS, type Photo, PhotoSlots, SLOTS, SMALL_PX } from "@/components/PhotoSlots";
+import { CropDialog } from "@/components/CropDialog";
+import { MAX_PHOTOS, type Photo, PhotoSlots, SLOTS } from "@/components/PhotoSlots";
+import { type Crop, isWhole } from "@/lib/photo-check";
+import { PhotoError, forUpload, prepare, previewOf } from "@/lib/photo-prep";
+import DueBy from "@/components/DueBy";
 import Trailer, { type TrailerFrame } from "@/components/Trailer";
-import { BRAND, OFFERS, type OfferKey, formatUsd, perMovie } from "@/lib/offers";
+import { BRAND, MOVIE, MOVIE_POINTS, OFFERS, OFFERS_ON_SALE, type OfferKey, PACK_PRICE_TEST, onSale, perMovie, usd } from "@/lib/offers";
 import { type Lang, type Story, personalize } from "@/lib/stories";
 import { VOICES } from "@/lib/voices";
+import { CONSENT_VERSION, consentText } from "@/lib/consent";
+import { NAME_HINT, cleanName } from "@/lib/names";
+import { checkoutDraftId, draftJobs, forgetPolledJobs, notePolledJob, polledJobs, previewRefs, startOverPatch } from "@/lib/draft-id";
+import { type Variant, anonKeeper, forcedVariant, framesTestOn, previewSceneCount, priceGroupFor, priceOf, variantFor } from "@/lib/experiment";
+import { DEDICATION_MAX, SAYING_MAX, cleanDedication, cleanSaying, defaultDedication } from "@/lib/voice-check";
 
 const RELATIONSHIPS = ["Mom", "Dad", "Grandma", "Grandpa", "Aunt / Uncle", "Family friend", "Other"];
 // The child's age, in half-year steps for the little ones (0.5 = under one). It goes into every prompt,
@@ -36,10 +45,17 @@ type Look = (typeof LOOKS)[number]["key"];
 type Clip = { state: "idle" | "working" | "done" | "failed"; url?: string; job?: string; error?: string };
 /** Studio: the narrator's recording of every scene (same order as the story's scenes). */
 type Narration = { lang: Lang; name: string; voice: string; urls: string[] };
+/**
+ * Task 12: the dedication the family heard, with the name, spelling and words it was recorded with. It counts as
+ * heard only while the form still says exactly that; `confirmedAt` is their "Sounds right".
+ */
+type VoiceCheck = { ref: string; url: string; name: string; saying: string; dedication: string; firstHeardAt: number; confirmedAt: number | null };
 
 // Everything needed to pick up where the parent left off (refresh, back from checkout, came back later).
 type Draft = {
   v: 3;
+  /** Random id of this draft: the server keeps one order (and one open checkout) per draft. */
+  id: string;
   step: number;
   name: string;
   /** Age in years (half-year steps; 0.5 = under one), or null when not given (older drafts). */
@@ -72,12 +88,29 @@ type Draft = {
   narration: Narration | null;
   /** Studio: a freshly composed soundtrack, until it's pinned in the story template. */
   music: string;
+  /** Every job this preview has polled (repaints too): "Delete my photos" deletes their results by job id. */
+  jobs: string[];
+  /** Paid requests whose answer hasn't arrived yet, by action: a retry sends the same key (Q03, see `keyed`). */
+  pending?: Record<string, { key: string; sig: string }>;
+  /** Task 13: private links of the trailer videos our server made for this preview (newest last). */
+  trailers?: string[];
+  /**
+   * The frames test (task 11): which preview this draft shows (f3: portrait + 2 scenes and a question; f7: every
+   * scene), and whether it counts in the test. Set when the preview is created; absent = f7, not counted.
+   */
+  frames?: { variant: Variant; counted: boolean };
+  /** Task 12: how the name is said, for the narrator ("MY-uh"); "" when it is said as written. */
+  saying: string;
+  /** The movie's last line as the family wrote it; null until they edit it (the default names who it is from). */
+  dedication: string | null;
+  voiceCheck: VoiceCheck | null;
   error: string;
   savedAt: number;
 };
 
 const blank = (): Draft => ({
   v: 3,
+  id: "",
   step: 1,
   name: "",
   age: null,
@@ -95,7 +128,7 @@ const blank = (): Draft => ({
   sceneJobs: [],
   scenes: [],
   tries: 0,
-  offer: "pack3",
+  offer: "single",
   clip: { state: "idle" },
   shots: [],
   portraits: [],
@@ -104,9 +137,24 @@ const blank = (): Draft => ({
   retakes: 0,
   narration: null,
   music: "",
+  jobs: [],
+  saying: "",
+  dedication: null,
+  voiceCheck: null,
   error: "",
   savedAt: 0,
 });
+
+/**
+ * A copy of the scenes with scene `i` set. A short preview (task 11) holds only its first scenes: one past its end
+ * (the studio repainting it) fills the gap with "not painted", which the full movie paints.
+ */
+function setScene(scenes: SceneState[], i: number, value: SceneState): SceneState[] {
+  const next = [...scenes];
+  while (next.length <= i) next.push(false);
+  next[i] = value;
+  return next;
+}
 
 /** A copy of `shots` with shot `i` replaced (holes filled in, so it survives JSON). */
 function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
@@ -115,62 +163,134 @@ function setShot(shots: Clip[], i: number, shot: Clip): Clip[] {
   return out;
 }
 
-const isImage = (f: File) => f.type.startsWith("image/") || /\.(jpe?g|png|webp)$/i.test(f.name);
+const isImage = (f: File) => f.type.startsWith("image/") || /\.(jpe?g|png|webp|heic|heif)$/i.test(f.name);
 
 class JobFailed extends Error {}
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const nowMs = () => Date.now();
 
-async function decode(file: File): Promise<CanvasImageSource & { width: number; height: number }> {
+/** The draft as saved on this device (another tab may have written it). */
+function savedDraft(key: string): { id?: unknown; photoRefs?: unknown } | null {
   try {
-    return await createImageBitmap(file);
+    const x = JSON.parse(localStorage.getItem(key) ?? "null");
+    return x && typeof x === "object" ? x : null;
   } catch {
-    // Some browsers can't decode via createImageBitmap; fall back to an <img>.
-    const url = URL.createObjectURL(file);
-    try {
-      const img = new Image();
-      img.src = url;
-      await img.decode();
-      return img;
-    } catch {
-      throw new Error("This photo format can't be opened here. Please choose a JPG or PNG photo.");
-    } finally {
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    }
+    return null;
   }
 }
 
-// Downscale in the browser: faster upload on mobile data, and keeps us under serverless body limits.
-async function shrink(file: File): Promise<Blob> {
-  const img = await decode(file);
-  const k = Math.min(1, 1600 / Math.max(img.width, img.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.round(img.width * k);
-  canvas.height = Math.round(img.height * k);
-  canvas.getContext("2d")!.drawImage(img, 0, 0, canvas.width, canvas.height);
-  if ("close" in img && typeof img.close === "function") img.close();
-  return new Promise((resolve, reject) =>
-    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("Could not prepare this photo."))), "image/jpeg", 0.9),
-  );
-}
-
-async function uploadPhoto(file: File): Promise<string> {
+/** Uploads the kept part of a photo (crop and rotation applied, no hidden data). Counted per device (X-Draft). */
+async function uploadPhoto(p: Photo): Promise<string> {
   const form = new FormData();
-  form.append("photo", await shrink(file), "photo.jpg");
-  const r = await fetch("/api/upload", { method: "POST", body: form });
+  form.append("photo", await forUpload(p.file, p.crop), "photo.jpg");
+  const headers: Record<string, string> = draftForRequests ? { "X-Draft": draftForRequests } : {};
+  const r = await fetch("/api/upload", { method: "POST", headers, body: form });
   const data = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(data.error || "Upload failed. Please check your connection and try again.");
   return data.ref as string;
 }
 
-async function postJson<T>(url: string, body: unknown): Promise<T> {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+/** The photo step's anonymous events (task 10): never a name, a photo or a file name. */
+function photoEvent(event: "started" | "rejected" | "heic", reason?: string) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  void fetch("/api/events", { method: "POST", headers, body: JSON.stringify({ event, reason }), keepalive: true }).catch(() => undefined);
+}
+
+/**
+ * A check that the page still shows the same preview as when it was taken. "Start over" and "Delete my photos" make
+ * a new preview: a late answer or poll for the old one must not land in it (Codex review, stage 4).
+ */
+function sameAs(preview: { current: number }): () => boolean {
+  const at = preview.current;
+  return () => preview.current === at;
+}
+
+/** The draft this page works on: sent as X-Draft so the server can count a preview's spend anonymously (task 08). */
+let draftForRequests = "";
+/** The draft's group in the frames test, when it counts (X-Variant, task 11). */
+let variantForRequests = "";
+
+/** The anonymous session id on this device (task 11): one per page even without storage (see `anonKeeper`). */
+const anonId = anonKeeper(
+  () => localStorage,
+  () => crypto.randomUUID(),
+);
+
+/**
+ * Which preview a new draft gets (task 11). The studio always sees every scene; `?frames=3|7` shows the team a
+ * variant without counting it; otherwise, while the test runs, the session's own stable group (counted once).
+ */
+function framesFor(search: string): Draft["frames"] {
+  if (new URLSearchParams(search).has("studio")) return { variant: "f7", counted: false };
+  const forced = forcedVariant(search);
+  if (forced) return { variant: forced, counted: false };
+  if (!framesTestOn()) return undefined;
+  const anon = anonId();
+  return { variant: variantFor(anon), counted: true };
+}
+
+/** A session that opens a story's form while the test runs: counted once per session, in its group (task 11). */
+function visitEvent() {
+  const anon = anonId();
+  try {
+    if (sessionStorage.getItem("tmm:visit") === anon) return; // already sent from this tab (the server counts once anyway)
+    sessionStorage.setItem("tmm:visit", anon);
+  } catch {
+    /* private mode: send it; the server counts a session once */
+  }
+  void fetch("/api/events", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ event: "visit", anon }),
+    keepalive: true,
+  }).catch(() => undefined);
+}
+
+/** A refusal from our server, with its machine-readable code when it gave one ("deleted", "name_check", …). */
+class ApiError extends Error {
+  constructor(
+    message: string,
+    readonly code: string,
+  ) {
+    super(message);
+  }
+}
+
+async function postJson<T>(url: string, body: unknown, requestKey = ""): Promise<T> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  if (variantForRequests) headers["X-Variant"] = variantForRequests;
+  if (requestKey) headers["X-Request-Key"] = requestKey;
+  const r = await fetch(url, { method: "POST", headers, body: JSON.stringify(body) });
   const data = await r.json().catch(() => ({}));
-  if (!r.ok) throw new Error(data.error || "Something went wrong. Please try again.");
+  if (!r.ok) throw new ApiError(data.error || "Something went wrong. Please try again.", typeof data.code === "string" ? data.code : "");
   return data as T;
 }
 
-async function waitFor(requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
+/** The movie's last line: what the family wrote, or the default for this name and relationship (task 12). */
+const dedicationOf = (d: Pick<Draft, "dedication" | "name" | "relationship">) =>
+  d.dedication ?? defaultDedication(cleanName(d.name) ?? (d.name.trim() || "your child"), d.relationship);
+
+/** The recording the family heard, if the form still says exactly what it was recorded with. */
+function heardNow(d: Draft): VoiceCheck | null {
+  const v = d.voiceCheck;
+  if (!v) return null;
+  const same = v.name === cleanName(d.name) && v.saying === cleanSaying(d.saying) && v.dedication === cleanDedication(dedicationOf(d));
+  return same ? v : null;
+}
+
+/** "Sounds right" (task 12): counted once per preview, with the time since the first listen. No name is sent. */
+function nameConfirmedEvent(ms: number) {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (draftForRequests) headers["X-Draft"] = draftForRequests;
+  void fetch("/api/events", { method: "POST", headers, body: JSON.stringify({ event: "name_confirmed", ms }), keepalive: true }).catch(() => undefined);
+}
+
+/** Polls a preview job of draft `owner` until it is done. */
+async function waitFor(owner: string, requestId: string, kind: "image" | "video", timeoutMs: number, alive: () => boolean): Promise<Asset> {
+  if (!requestId) throw new JobFailed("This picture couldn't be sent to the studio."); // the server couldn't submit it
+  notePolledJob(owner, requestId); // saved into that draft (`jobs`) with its next update
   const started = Date.now();
   while (Date.now() - started < timeoutMs) {
     await sleep(kind === "video" ? 5000 : 2500);
@@ -191,12 +311,14 @@ async function faceCheck(photoRefs: string[], imageRef: string): Promise<Face> {
   return postJson<Face>("/api/preview/check", { photoRefs, imageRef }).catch(() => ({ score: null, pass: true }));
 }
 
+type Send = <T>(url: string, body: unknown) => Promise<T>;
+
 type SceneOrder = { avatarRef: string; photoRefs: string[]; story: string; look: Look; age: number | null; only: string[] };
 
 /** Paint one scene once more (same prompt, new seed) and wait for it. */
-async function paintScene(order: SceneOrder, alive: () => boolean): Promise<Asset> {
-  const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", order);
-  return waitFor(r.jobs[0].requestId, "image", 4 * 60_000, alive);
+async function paintScene(owner: string, order: SceneOrder, alive: () => boolean, send: Send = postJson): Promise<Asset> {
+  const r = await send<{ jobs: { requestId: string }[] }>("/api/preview/scenes", order);
+  return waitFor(owner, r.jobs[0].requestId, "image", 4 * 60_000, alive);
 }
 
 /**
@@ -212,7 +334,8 @@ async function keepLikeness(first: Asset, photoRefs: string[], again: () => Prom
   return (face2.score ?? 0) > (face.score ?? 0) ? { asset: retake, score: face2.score } : { asset: first, score: face.score };
 }
 
-export default function Wizard({ story }: { story: Story }) {
+/** `salesOpen` comes from the server: when ordering is closed the order card says so instead of offering checkout. */
+export default function Wizard({ story, salesOpen }: { story: Story; salesOpen: boolean }) {
   const storageKey = `tmm:draft:${story.slug}`;
   const dRef = useRef<Draft>(blank());
   const [d, setD] = useState<Draft>(blank);
@@ -222,20 +345,54 @@ export default function Wizard({ story }: { story: Story }) {
   const [formError, setFormError] = useState("");
   const [notice, setNotice] = useState("");
   const [paying, setPaying] = useState(false);
+  // Task 14: the pack price this session sees while the price test runs (its stable group), else the standard one.
+  const [packCents, setPackCents] = useState<number>(OFFERS.pack3.priceCents);
+  const priceFor = (k: OfferKey) => (k === "pack3" ? packCents : OFFERS[k].priceCents);
+  // Task 14/15: a gift or pack code (prefilled from a gift card opened on this device).
+  const [code, setCode] = useState("");
+  const [codeOpen, setCodeOpen] = useState(false);
+  useEffect(() => {
+    // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time read of this device's group and saved code after hydration
+    if (PACK_PRICE_TEST) setPackCents(priceOf(priceGroupFor(anonId())));
+    try {
+      const saved = localStorage.getItem("tmm:code");
+      if (saved) {
+        setCode(saved);
+        setCodeOpen(true);
+      }
+    } catch {
+      /* no storage */
+    }
+  }, []);
   const [payError, setPayError] = useState("");
+  const [hearing, setHearing] = useState(false); // the narrator is recording the dedication (task 12)
+  const [nameError, setNameError] = useState("");
+  const audioRef = useRef<HTMLAudioElement>(null);
+  const sayingRef = useRef<HTMLInputElement>(null);
+  const justRecorded = useRef(""); // the recording the family just asked for: it plays once it has loaded
   const [show, setShow] = useState<"" | "trailer" | "film">("");
   const [studio, setStudio] = useState(false);
   const [narr, setNarr] = useState<{ lang: Lang; name: string; voice: string }>({ lang: "en", name: "", voice: VOICES[0] });
   const [studioBusy, setStudioBusy] = useState<"" | "voice" | "music" | "portrait">("");
   const [studioError, setStudioError] = useState("");
   const [newPhotos, setNewPhotos] = useState(false);
+  const [preparing, setPreparing] = useState(0); // photos being opened on the device
+  const [cropping, setCropping] = useState<string | null>(null); // the photo in the crop dialog
+  const photoStarted = useRef(""); // the draft whose first photo was counted (task 10)
   const [now, setNow] = useState(0);
   const run = useRef(0);
+  const preview = useRef(0); // which preview this page shows: a new one after "Start over" or a delete (see sameAs)
 
   const update = useCallback(
     (patch: Partial<Draft> | ((cur: Draft) => Partial<Draft>)) => {
       const cur = dRef.current;
       const next = { ...cur, ...(typeof patch === "function" ? patch(cur) : patch) };
+      // A draft gets its id the first time it is saved, so every tab that later opens it shares one order.
+      if (!next.id) next.id = crypto.randomUUID();
+      draftForRequests = next.id;
+      variantForRequests = next.frames?.counted ? next.frames.variant : "";
+      const polled = polledJobs(next.id); // only this draft's
+      if (polled.length) next.jobs = [...new Set([...(next.jobs ?? []), ...polled])].slice(-100);
       dRef.current = next;
       setD(next);
       try {
@@ -245,6 +402,44 @@ export default function Wizard({ story }: { story: Story }) {
       }
     },
     [storageKey],
+  );
+
+  // Q03: a paid request keeps its key in the draft (saved at once) until its answer arrives. A retry after a lost
+  // answer, or after a reload, sends the same key, and the server answers as it did the first time: no new job and
+  // no new spend. A different request (other inputs) gets a new key.
+  const keyed = useCallback(
+    (action: string): Send =>
+      async <T,>(url: string, body: unknown): Promise<T> => {
+        const sig = JSON.stringify(body);
+        const held = dRef.current.pending?.[action];
+        const key = held && held.sig === sig ? held.key : crypto.randomUUID();
+        if (held?.key !== key) update((c) => ({ pending: { ...(c.pending ?? {}), [action]: { key, sig } } }));
+        const r = await postJson<T>(url, body, key);
+        update((c) => {
+          const rest = { ...(c.pending ?? {}) };
+          delete rest[action];
+          return { pending: rest };
+        });
+        return r;
+      },
+    [update],
+  );
+
+  // Task 13: sends the trailer's layers and soundtrack; our server makes the video and answers with its private link.
+  const exportTrailer = useCallback(
+    async (form: FormData): Promise<string> => {
+      const plan = JSON.parse(String(form.get("plan") ?? "{}")) as object;
+      form.set("plan", JSON.stringify({ ...plan, story: story.slug }));
+      const headers: Record<string, string> = { "X-Request-Key": crypto.randomUUID() };
+      if (draftForRequests) headers["X-Draft"] = draftForRequests;
+      const r = await fetch("/api/trailer", { method: "POST", headers, body: form });
+      const data = (await r.json().catch(() => ({}))) as { url?: string; error?: string };
+      if (!r.ok || !data.url) throw new Error(data.error || "We couldn't start the video. Please try again.");
+      const url = data.url;
+      update((c) => ({ trailers: [...(c.trailers ?? []), url].slice(-5) }));
+      return url;
+    },
+    [story.slug, update],
   );
 
   const setPhotoList = (list: Photo[]) => {
@@ -265,7 +460,7 @@ export default function Wizard({ story }: { story: Story }) {
           return;
         }
         update({ phase: "working", stage: "upload", stageAt: nowMs() });
-        const refs = await Promise.all(list.map((p) => uploadPhoto(p.file)));
+        const refs = await Promise.all(list.map((p) => uploadPhoto(p)));
         if (!alive()) return;
         update({ photoRefs: refs });
       }
@@ -276,13 +471,13 @@ export default function Wizard({ story }: { story: Story }) {
         let job = dRef.current.avatarJob;
         if (!job) {
           const c = dRef.current;
-          job = (await postJson<{ requestId: string }>("/api/preview/avatar", { photoRefs: c.photoRefs, look: c.look, age: c.age }))
+          job = (await keyed("avatar")<{ requestId: string }>("/api/preview/avatar", { photoRefs: c.photoRefs, look: c.look, age: c.age }))
             .requestId;
           if (!alive()) return;
           update({ avatarJob: job });
         }
         try {
-          const hero = await waitFor(job, "image", 4 * 60_000, alive);
+          const hero = await waitFor(dRef.current.id, job, "image", 4 * 60_000, alive);
           if (!alive()) return;
           update({ avatar: hero });
         } catch (e) {
@@ -291,17 +486,20 @@ export default function Wizard({ story }: { story: Story }) {
         }
       }
 
-      // 3. The five story scenes, painted in parallel.
+      // 3. The story's scenes, painted in parallel: all of them, or only the first two in the frames test's short
+      // preview (task 11; the rest are painted for the full movie). Jobs and scenes are by position in the story.
       let jobs = dRef.current.sceneJobs;
       if (!jobs.length) {
         const c = dRef.current;
+        const shown = previewSceneCount(c.frames?.variant, story.scenes.length);
         update({ phase: "working", stage: "scenes", stageAt: nowMs() });
-        const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
+        const r = await keyed("scenes")<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
           avatarRef: c.avatar!.ref,
           photoRefs: c.photoRefs,
           story: story.slug,
           look: c.look,
           age: c.age,
+          ...(shown < story.scenes.length ? { only: story.scenes.slice(0, shown).map((sc) => sc.key) } : {}),
         });
         if (!alive()) return;
         jobs = r.jobs.map((j) => j.requestId);
@@ -311,11 +509,11 @@ export default function Wizard({ story }: { story: Story }) {
       await Promise.all(
         jobs.map(async (job, i) => {
           if (dRef.current.scenes[i]) return;
-          const first = await waitFor(job, "image", 4 * 60_000, alive).catch(() => null);
+          const first = await waitFor(dRef.current.id, job, "image", 4 * 60_000, alive).catch(() => null);
           if (!alive()) return;
           const c = dRef.current;
           const order = { avatarRef: c.avatar!.ref, photoRefs: c.photoRefs, story: story.slug, look: c.look, age: c.age, only: [story.scenes[i].key] };
-          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(order, alive)) : null;
+          const kept = first ? await keepLikeness(first, c.photoRefs, () => paintScene(c.id, order, alive, keyed(`repaint-auto:${i}`))) : null;
           if (!alive()) return;
           update((cur) => ({
             scenes: cur.scenes.map((v, j) => (j === i ? (kept?.asset ?? false) : v)),
@@ -327,25 +525,25 @@ export default function Wizard({ story }: { story: Story }) {
       if (!alive() || (e instanceof Error && e.message === "cancelled")) return;
       update({ phase: "error", error: e instanceof Error ? e.message : "Something went wrong." });
     }
-  }, [story.slug, story.scenes, update]);
+  }, [story.slug, story.scenes, update, keyed]);
 
   const resumeClip = useCallback(
-    async (job: string) => {
+    async (job: string, mine: () => boolean = sameAs(preview)) => {
       try {
-        const v = await waitFor(job, "video", 8 * 60_000, () => run.current >= 0);
-        update({ clip: { state: "done", url: v.url, job } });
+        const v = await waitFor(dRef.current.id, job, "video", 8 * 60_000, () => run.current >= 0 && mine());
+        if (mine()) update({ clip: { state: "done", url: v.url, job } });
       } catch {
-        if (run.current >= 0) update({ clip: { state: "failed" } });
+        if (run.current >= 0 && mine()) update({ clip: { state: "failed" } });
       }
     },
     [update],
   );
 
   const resumeShot = useCallback(
-    async (i: number, job: string) => {
-      const mine = (c: Draft) => c.shots[i]?.job === job; // ignore it if the preview was redone meanwhile
+    async (i: number, job: string, same: () => boolean = sameAs(preview)) => {
+      const mine = (c: Draft) => same() && c.shots[i]?.job === job; // ignore it if the preview was redone meanwhile
       try {
-        const v = await waitFor(job, "video", 12 * 60_000, () => run.current >= 0);
+        const v = await waitFor(dRef.current.id, job, "video", 12 * 60_000, () => run.current >= 0 && same());
         update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "done", url: v.url, job }) } : {}));
       } catch {
         if (run.current >= 0) update((c) => (mine(c) ? { shots: setShot(c.shots, i, { state: "failed" }) } : {}));
@@ -355,9 +553,9 @@ export default function Wizard({ story }: { story: Story }) {
   );
 
   const resumePortrait = useCallback(
-    async (i: number, job: string) => {
-      const asset = await waitFor(job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
-      update((c) => (c.portraitJobs[i] === job ? { portraits: c.portraits.map((v, j) => (j === i ? asset : v)) } : {}));
+    async (i: number, job: string, mine: () => boolean = sameAs(preview)) => {
+      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0 && mine()).catch(() => false as const);
+      if (mine()) update((c) => (c.portraitJobs[i] === job ? { portraits: c.portraits.map((v, j) => (j === i ? asset : v)) } : {}));
     },
     [update],
   );
@@ -368,6 +566,13 @@ export default function Wizard({ story }: { story: Story }) {
     try {
       const x = JSON.parse(localStorage.getItem(storageKey) ?? "null");
       if ((x?.v === 2 || x?.v === 3) && Date.now() - x.savedAt < DRAFT_TTL) saved = { ...blank(), ...x };
+      // An option that is no longer sold (the pack, while it is off) falls back to the single movie.
+      if (saved && !onSale(saved.offer)) saved = { ...saved, offer: "single" };
+      // Drafts saved before ids existed get one now, and keep it (written back at once, before another tab can).
+      if (saved && !saved.id) {
+        saved = { ...saved, id: crypto.randomUUID() };
+        localStorage.setItem(storageKey, JSON.stringify(saved));
+      }
       // v2 drafts had a 4-step form with "The occasion" as step 2.
       if (saved && x.v === 2) saved = { ...saved, v: 3, step: ([1, 2, 2, 3] as const)[Math.min(3, Math.max(0, x.step - 1))] };
     } catch {
@@ -375,6 +580,8 @@ export default function Wizard({ story }: { story: Story }) {
     }
     if (saved) {
       dRef.current = saved;
+      draftForRequests = saved.id;
+      variantForRequests = saved.frames?.counted ? saved.frames.variant : "";
       // eslint-disable-next-line react-hooks/set-state-in-effect -- one-time restore from localStorage after hydration
       setD(saved);
       if (saved.phase === "working" || (saved.phase === "reveal" && saved.scenes.some((s) => s === null))) void pipeline();
@@ -391,6 +598,8 @@ export default function Wizard({ story }: { story: Story }) {
     }
     // The studio tools (animating the whole movie) are for the team: /create/<story>?studio=1
     if (new URLSearchParams(window.location.search).has("studio")) setStudio(true);
+    // The frames test (task 11): this session opened a story's form.
+    else if (framesTestOn() && !forcedVariant(window.location.search)) visitEvent();
     setLoaded(true);
     return () => {
       run.current = -1; // stop polling when leaving the page
@@ -413,9 +622,29 @@ export default function Wizard({ story }: { story: Story }) {
     };
   }, [d.phase]);
 
-  useEffect(() => () => photosRef.current.forEach((p) => URL.revokeObjectURL(p.url)), []);
+  useEffect(
+    () => () =>
+      photosRef.current.forEach((p) => {
+        URL.revokeObjectURL(p.baseUrl);
+        if (p.url !== p.baseUrl) URL.revokeObjectURL(p.url);
+      }),
+    [],
+  );
 
   const childName = d.name.trim() || "your child";
+  const cropPhoto = cropping ? photos.find((p) => p.id === cropping) : undefined;
+  const cropDialog = cropPhoto ? (
+    <CropDialog
+      key={cropPhoto.id}
+      src={cropPhoto.baseUrl}
+      width={cropPhoto.width}
+      height={cropPhoto.height}
+      initial={cropPhoto.crop}
+      name={childName}
+      onDone={(c) => void applyCrop(cropPhoto.id, c)}
+      onCancel={() => setCropping(null)}
+    />
+  ) : null;
   const scrollTop = () => window.scrollTo({ top: 0, behavior: "smooth" });
 
   function next(e?: React.FormEvent) {
@@ -423,14 +652,18 @@ export default function Wizard({ story }: { story: Story }) {
     setFormError("");
     const s = d.step;
     if (s === 1 && !d.name.trim()) return setFormError("Please add the child's first name.");
+    if (s === 1 && !cleanName(d.name)) return setFormError(NAME_HINT);
     if (s === 1 && d.age === null) return setFormError(`Please choose how old ${childName} is.`);
     if (s === 1 && !d.relationship) return setFormError(`Please choose who you are to ${childName}.`);
-    if (s === 2 && !photos.length && !d.photoRefs.length) return setFormError(`Please add at least one photo of ${childName}.`);
+    if (s === 2 && preparing) return setFormError("Your photo is still opening. One moment…");
+    if (s === 2 && !photos.length && !d.photoRefs.length) return setFormError(`Please add a photo of ${childName}.`);
     if (s === 2 && !d.consent) return setFormError("Please confirm you have permission to use these photos.");
     if (s === 3) {
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(d.email.trim())) return setFormError("Please enter a valid email address.");
+      const frames = framesFor(window.location.search);
       update((c) => ({
         phase: "working",
+        frames,
         stage: c.photoRefs.length ? "avatar" : "upload",
         stageAt: Date.now(),
         error: "",
@@ -451,44 +684,93 @@ export default function Wizard({ story }: { story: Story }) {
     scrollTop();
   }
 
-  // Photos fill the guided slots: the tapped one first, then the free ones in order.
-  // Several can be picked at once in the file dialog, or dragged onto the slots.
-  function addPhotos(list: File[], slot?: number) {
-    const files = list.filter(isImage);
-    const taken = new Set(photosRef.current.map((p) => p.slot));
+  const revoke = (p: Photo) => {
+    URL.revokeObjectURL(p.baseUrl);
+    if (p.url !== p.baseUrl) URL.revokeObjectURL(p.url);
+  };
+
+  /** Puts an opened photo into the slot asked for (or the first free one), in place of `replace` if given. */
+  function place(p: Awaited<ReturnType<typeof prepare>>, wanted?: number, replace?: string): boolean {
+    const old = replace ? photosRef.current.find((x) => x.id === replace) : undefined;
+    const list = old ? photosRef.current.filter((x) => x !== old) : photosRef.current;
+    const taken = new Set(list.map((x) => x.slot));
     const free = SLOTS.map((_, i) => i).filter((i) => !taken.has(i));
-    const order = slot !== undefined && free.includes(slot) ? [slot, ...free.filter((i) => i !== slot)] : free;
-    setFormError(
-      list.length && !files.length
-        ? "Please choose JPG, PNG or WebP photos."
-        : !order.length
-          ? `You already have ${MAX_PHOTOS} photos. Remove one to add another.`
-          : files.length > order.length
-            ? `Added the first ${order.length} photo${order.length > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.`
-            : "",
-    );
-    const added: Photo[] = files
-      .slice(0, order.length)
-      .map((file, k) => ({ id: crypto.randomUUID(), file, url: URL.createObjectURL(file), slot: order[k] }));
-    if (!added.length) return;
-    setPhotoList([...photosRef.current, ...added]);
+    if (!free.length) return false;
+    if (old) revoke(old);
+    const slot = old ? old.slot : wanted !== undefined && free.includes(wanted) ? wanted : free[0];
+    const url = URL.createObjectURL(p.file);
+    const photo: Photo = { id: crypto.randomUUID(), file: p.file, baseUrl: url, url, slot, width: p.width, height: p.height, short: p.short, crop: null, checks: p.checks };
+    setPhotoList([...list, photo]);
     if (dRef.current.phase === "form") update({ photoRefs: [] }); // a new set of photos gets uploaded fresh
-    // Flag photos with too little detail for a good likeness. It's a hint, not a block.
-    for (const p of added)
-      void decode(p.file)
-        .then((img) => {
-          const small = Math.min(img.width, img.height) < SMALL_PX;
-          if ("close" in img && typeof img.close === "function") img.close();
-          if (small) setPhotoList(photosRef.current.map((x) => (x.id === p.id ? { ...x, small } : x)));
-        })
-        .catch(() => {});
+    return true;
+  }
+
+  // Photos fill the guided slots: the tapped one first, then the free ones in order. Several can be picked at once
+  // in the file dialog, or dragged onto the slots. Task 10: each is opened on the device first (turned upright, HEIC
+  // converted, a clean working copy kept) and checked for blur, darkness and resolution: hints, never a block.
+  // A photo that can't be opened is turned away with a way that works.
+  async function addPhotos(list: File[], slot?: number, replace?: string) {
+    const files = list.filter(isImage);
+    if (list.length && !files.length) return setFormError("Please choose JPG, PNG or WebP photos.");
+    const room = MAX_PHOTOS - photosRef.current.length + (replace ? 1 : 0);
+    if (!room) return setFormError(`You already have ${MAX_PHOTOS} photos. Remove one to add another.`);
+    const take = files.slice(0, room);
+    if (!take.length) return;
+    setFormError(files.length > room ? `Adding the first ${room} photo${room > 1 ? "s" : ""}: ${MAX_PHOTOS} is the most we use.` : "");
+    if (photoStarted.current !== dRef.current.id) {
+      photoStarted.current = dRef.current.id;
+      photoEvent("started");
+    }
+    const mine = sameAs(preview); // "Start over" meanwhile: these photos belong to the old preview
+    setPreparing((n) => n + take.length);
+    let error = "";
+    // One at a time: a phone can run out of memory opening several big photos at once.
+    for (const [k, file] of take.entries()) {
+      try {
+        const p = await prepare(file);
+        if (!mine()) continue;
+        if (p.heic) photoEvent("heic");
+        if (!place(p, k === 0 ? slot : undefined, k === 0 ? replace : undefined)) error ||= `You already have ${MAX_PHOTOS} photos. Remove one to add another.`;
+      } catch (e) {
+        photoEvent("rejected", e instanceof PhotoError ? e.reason : "unreadable");
+        error ||= e instanceof Error && e.message ? e.message : "This photo couldn't be opened.";
+      } finally {
+        setPreparing((n) => Math.max(0, n - 1));
+      }
+    }
+    if (error && mine()) setFormError(error);
   }
 
   function removePhoto(id: string) {
     const p = photosRef.current.find((x) => x.id === id);
-    if (p) URL.revokeObjectURL(p.url);
-    setPhotoList(photosRef.current.filter((x) => x.id !== id));
+    if (!p) return;
+    revoke(p);
+    let rest = photosRef.current.filter((x) => x !== p);
+    // The main photo goes: the next one takes its place, so the form never shows extra angles without a main photo.
+    if (p.slot === 0 && rest.length) {
+      const first = rest.reduce((a, b) => (b.slot < a.slot ? b : a));
+      rest = rest.map((x) => (x === first ? { ...x, slot: 0 } : x));
+    }
+    setPhotoList(rest);
     if (dRef.current.phase === "form") update({ photoRefs: [] });
+  }
+
+  /** Task 10: keep only the crop (and rotation) of a photo, then check the kept part again. */
+  async function applyCrop(id: string, crop: Crop) {
+    setCropping(null);
+    const p = photosRef.current.find((x) => x.id === id);
+    if (!p) return;
+    const keep = isWhole(crop) && crop.rotate === 0 ? null : crop;
+    const view = await previewOf(p.file, keep, p.short).catch(() => null);
+    const now = photosRef.current.find((x) => x.id === id);
+    if (!view || !now) {
+      if (view) URL.revokeObjectURL(view.url); // removed meanwhile
+      if (!view) setFormError("This crop couldn't be made. Please try again.");
+      return;
+    }
+    if (now.url !== now.baseUrl) URL.revokeObjectURL(now.url);
+    setPhotoList(photosRef.current.map((x) => (x.id === id ? { ...x, crop: keep, url: view.url, checks: view.checks } : x)));
+    if (dRef.current.phase === "form") update({ photoRefs: [] }); // the kept part is a new photo to upload
   }
 
   function retry() {
@@ -515,9 +797,28 @@ export default function Wizard({ story }: { story: Story }) {
     void pipeline();
   }
 
+  async function deletePreview() {
+    if (!window.confirm("Delete your photos and this preview from our servers? This can't be undone.")) return;
+    let kept = 0;
+    try {
+      // The job ids too: a result still being collected is fenced on the server and never kept.
+      const r = await postJson<{ ordersKept?: number }>("/api/erase", { refs: previewRefs(dRef.current), jobs: draftJobs(dRef.current), draft: dRef.current.id });
+      kept = r.ordersKept ?? 0;
+    } catch (e) {
+      update({ error: e instanceof Error ? e.message : "We couldn't delete everything right now. Please try again." });
+      return;
+    }
+    forgetPolledJobs(dRef.current.id);
+    startOver(); // a new draft, with none of the old one's jobs or files
+    // A paid order keeps its own copy to make the movie; the preview's are gone.
+    if (kept) setNotice("Your preview is deleted. Your order keeps its own copy of the photos to make your movie. To delete that too, contact us.");
+  }
+
   function startOver() {
     run.current++;
-    update({ phase: "form", step: 2, photoRefs: [], avatar: null, avatarJob: "", sceneJobs: [], scenes: [], faces: [], clip: { state: "idle" }, shots: [], error: "" });
+    preview.current++;
+    update(startOverPatch()); // a new preview is a new draft: never the (maybe paid) order of the old one
+    photosRef.current.forEach(revoke);
     setPhotoList([]);
     scrollTop();
   }
@@ -525,27 +826,30 @@ export default function Wizard({ story }: { story: Story }) {
   async function makeClip() {
     const i = dRef.current.scenes.findIndex(Boolean);
     if (i < 0) return;
+    const mine = sameAs(preview);
     update({ clip: { state: "working" } });
     try {
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
+      const { requestId } = await keyed("clip")<{ requestId: string }>("/api/preview/clip", {
         imageRef: (dRef.current.scenes[i] as Asset).ref,
         story: story.slug,
         scene: story.scenes[i].key,
         look: dRef.current.look,
         age: dRef.current.age,
       });
+      if (!mine()) return; // deleted or started over meanwhile: not the new preview's
       update({ clip: { state: "working", job: requestId } });
-      await resumeClip(requestId);
+      await resumeClip(requestId, mine);
     } catch (e) {
-      update({ clip: { state: "failed", error: e instanceof Error ? e.message : undefined } });
+      if (mine()) update({ clip: { state: "failed", error: e instanceof Error ? e.message : undefined } });
     }
   }
 
   async function shootScene(i: number) {
     const s = dRef.current.scenes[i];
     if (!s) return;
+    const mine = sameAs(preview);
     try {
-      const { requestId } = await postJson<{ requestId: string }>("/api/preview/clip", {
+      const { requestId } = await keyed(`shot:${i}`)<{ requestId: string }>("/api/preview/clip", {
         imageRef: s.ref,
         story: story.slug,
         scene: story.scenes[i].key,
@@ -553,11 +857,12 @@ export default function Wizard({ story }: { story: Story }) {
         age: dRef.current.age,
         long: true,
       });
+      if (!mine()) return;
       update((cur) => ({ shots: setShot(cur.shots, i, { state: "working", job: requestId }) }));
-      await resumeShot(i, requestId);
+      await resumeShot(i, requestId, mine);
     } catch (e) {
       const error = e instanceof Error ? e.message : undefined;
-      update((cur) => ({ shots: setShot(cur.shots, i, { state: "failed", error }) }));
+      if (mine()) update((cur) => ({ shots: setShot(cur.shots, i, { state: "failed", error }) }));
     }
   }
 
@@ -571,9 +876,10 @@ export default function Wizard({ story }: { story: Story }) {
   async function repaintScene(i: number, onError: (m: string) => void = setStudioError) {
     const c = dRef.current;
     if (!c.avatar) return;
-    update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? null : v)), shots: setShot(cur.shots, i, { state: "idle" }) }));
+    const mine = sameAs(preview);
+    update((cur) => ({ scenes: setScene(cur.scenes, i, null), shots: setShot(cur.shots, i, { state: "idle" }) }));
     try {
-      const r = await postJson<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
+      const r = await keyed(`repaint:${i}`)<{ jobs: { requestId: string }[] }>("/api/preview/scenes", {
         avatarRef: c.avatar.ref,
         photoRefs: c.photoRefs,
         story: story.slug,
@@ -582,20 +888,23 @@ export default function Wizard({ story }: { story: Story }) {
         only: [story.scenes[i].key],
       });
       const job = r.jobs[0].requestId;
+      if (!mine()) return;
       update((cur) => ({ sceneJobs: story.scenes.map((_, j) => (j === i ? job : (cur.sceneJobs[j] ?? ""))) }));
-      const asset = await waitFor(job, "image", 4 * 60_000, () => run.current >= 0).catch(() => false as const);
+      const asset = await waitFor(dRef.current.id, job, "image", 4 * 60_000, () => run.current >= 0 && mine()).catch(() => false as const);
       const face = asset ? await faceCheck(c.photoRefs, asset.ref) : null;
+      if (!mine()) return;
       update((cur) =>
         cur.sceneJobs[i] === job
           ? {
-              scenes: cur.scenes.map((v, j) => (j === i ? asset : v)),
+              scenes: setScene(cur.scenes, i, asset),
               faces: story.scenes.map((_, j) => (j === i ? (face?.score ?? null) : (cur.faces[j] ?? null))),
             }
           : {},
       );
     } catch (e) {
+      if (!mine()) return;
       onError(e instanceof Error ? e.message : "The studio is busy.");
-      update((cur) => ({ scenes: cur.scenes.map((v, j) => (j === i ? false : v)) }));
+      update((cur) => ({ scenes: setScene(cur.scenes, i, false) }));
     }
   }
 
@@ -613,9 +922,9 @@ export default function Wizard({ story }: { story: Story }) {
     setStudioBusy("portrait");
     setStudioError("");
     try {
-      const refs = await Promise.all(list.map((p) => uploadPhoto(p.file)));
+      const refs = await Promise.all(list.map((p) => uploadPhoto(p)));
       update({ photoRefs: refs, portraits: [], portraitJobs: [] });
-      list.forEach((p) => URL.revokeObjectURL(p.url));
+      list.forEach(revoke);
       setPhotoList([]);
       setNewPhotos(false);
     } catch (e) {
@@ -629,19 +938,22 @@ export default function Wizard({ story }: { story: Story }) {
   // Studio: 4 portrait variants at once ($0.16) to pick the one most like the child.
   async function makePortraits() {
     const c = dRef.current;
+    const mine = sameAs(preview);
     setStudioBusy("portrait");
     setStudioError("");
     try {
-      const r = await postJson<{ requestIds: string[] }>("/api/preview/avatar", {
+      const r = await keyed("portraits")<{ requestIds: string[] }>("/api/preview/avatar", {
         photoRefs: c.photoRefs,
         look: c.look,
         age: c.age,
         count: 4,
       });
-      update({ portraitJobs: r.requestIds, portraits: r.requestIds.map(() => null) });
-      await Promise.all(r.requestIds.map((job, i) => resumePortrait(i, job)));
+      if (mine()) {
+        update({ portraitJobs: r.requestIds, portraits: r.requestIds.map(() => null) });
+        await Promise.all(r.requestIds.map((job, i) => resumePortrait(i, job, mine)));
+      }
     } catch (e) {
-      setStudioError(e instanceof Error ? e.message : "The studio is busy.");
+      if (mine()) setStudioError(e instanceof Error ? e.message : "The studio is busy.");
     }
     setStudioBusy("");
   }
@@ -659,13 +971,15 @@ export default function Wizard({ story }: { story: Story }) {
 
   async function narrate() {
     const name = narr.name.trim() || dRef.current.name.trim();
+    const mine = sameAs(preview); // the preview the recordings belong to (the server deletes them with it)
     setStudioBusy("voice");
     setStudioError("");
     try {
-      const r = await postJson<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
-      update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
+      const r = await keyed("voice")<{ urls: string[] }>("/api/studio/voice", { story: story.slug, lang: narr.lang, name, voice: narr.voice });
+      // Deleted or started over meanwhile: these recordings are not the new preview's.
+      if (mine()) update({ narration: { lang: narr.lang, name, voice: narr.voice, urls: r.urls } });
     } catch (e) {
-      setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
+      if (mine()) setStudioError(e instanceof Error ? e.message : "The narrator is busy.");
     }
     setStudioBusy("");
   }
@@ -682,26 +996,99 @@ export default function Wizard({ story }: { story: Story }) {
     setStudioBusy("");
   }
 
-  async function checkout() {
+  /**
+   * Task 12: the narrator reads the movie's last line, with the name as the family spells it, in the movie's voice.
+   * The same words again just replay the recording (nothing is spent).
+   */
+  async function hearName() {
+    const c = dRef.current;
+    const ready = heardNow(c);
+    if (ready) {
+      void audioRef.current?.play().catch(() => undefined);
+      return;
+    }
+    const name = cleanName(c.name);
+    const saying = cleanSaying(c.saying);
+    const dedication = cleanDedication(dedicationOf(c));
+    if (!name) return setNameError(NAME_HINT);
+    if (saying === null) return setNameError("Please spell how the name sounds with letters only, like MY-uh.");
+    if (!dedication) return setNameError(`Please keep the last line to one short sentence (up to ${DEDICATION_MAX} characters), without links.`);
+    if (!c.id) update({}); // gives the draft its id (X-Draft): the recording belongs to this preview
+    setNameError("");
+    setHearing(true);
+    const mine = sameAs(preview);
+    try {
+      const r = await keyed("voicecheck")<{ ref: string; url: string }>("/api/preview/voice-check", { name, saying, dedication, again: !!c.voiceCheck });
+      if (!mine()) return; // deleted or started over meanwhile
+      justRecorded.current = r.ref;
+      update((cur) => ({
+        voiceCheck: { ref: r.ref, url: r.url, name, saying, dedication, firstHeardAt: cur.voiceCheck?.firstHeardAt ?? Date.now(), confirmedAt: null },
+      }));
+      // Played once it has loaded (onCanPlay below): some phones refuse play() this long after the tap.
+    } catch (e) {
+      if (mine()) setNameError(e instanceof Error ? e.message : "The narrator is busy. Please try again in a minute.");
+    } finally {
+      setHearing(false);
+    }
+  }
+
+  function confirmName() {
+    const v = heardNow(dRef.current);
+    if (!v) return;
+    const at = Date.now();
+    update({ voiceCheck: { ...v, confirmedAt: at } });
+    nameConfirmedEvent(at - v.firstHeardAt);
+  }
+
+  async function checkout(withCode = "") {
+    const heard = heardNow(dRef.current);
+    if (!heard?.confirmedAt) {
+      setPayError("Please listen to how the movie says the name first, then tap “Sounds right”.");
+      return;
+    }
     setPaying(true);
     setPayError("");
+    // Another tab may have saved this same preview under another id: use the saved one (see checkoutDraftId).
+    const storedId = checkoutDraftId(dRef.current, savedDraft(storageKey));
+    if (storedId !== dRef.current.id) update({ id: storedId });
+    if (!dRef.current.id) update({});
     const c = dRef.current;
     try {
-      const { url } = await postJson<{ url: string }>("/api/checkout", {
+      const { url } = await postJson<{ url: string }>(withCode ? "/api/credits/redeem" : "/api/checkout", {
+        ...(withCode ? { code: withCode } : {}),
+        // The price test (task 14): the pack price this family saw (the server checks it is one on test).
+        ...(PACK_PRICE_TEST ? { packPrice: packCents } : {}),
+        draftId: c.id,
         story: story.slug,
         offer: c.offer,
-        childName: c.name.trim(),
+        childName: cleanName(c.name) ?? c.name.trim(),
         relationship: c.relationship,
-        occasion: c.occasion,
         age: c.age,
         email: c.email.trim(),
+        consent: c.consent,
+        consentVersion: CONSENT_VERSION,
         photoRefs: c.photoRefs,
         look: c.look,
         avatarRef: c.avatar?.ref,
-        sceneRefs: c.scenes.flatMap((x) => (x ? [x.ref] : [])),
+        // One entry per story scene, in order: "" for a scene that didn't paint (production paints it).
+        sceneRefs: story.scenes.map((_, i) => {
+          const s = c.scenes[i];
+          return s ? s.ref : "";
+        }),
+        // Task 12: what the family heard and confirmed; the movie ends with this recording.
+        nameCheck: { saying: heard.saying, dedication: heard.dedication, recordingRef: heard.ref },
       });
+      if (withCode) {
+        try {
+          localStorage.removeItem("tmm:code");
+        } catch {
+          /* no storage */
+        }
+      }
       window.location.href = url;
     } catch (e) {
+      // The server doesn't know this recording any more (or it says something else): listen again.
+      if (e instanceof ApiError && e.code === "name_check") update({ voiceCheck: null });
       setPayError(e instanceof Error ? e.message : "Checkout failed. Please try again.");
       setPaying(false);
     }
@@ -831,6 +1218,70 @@ export default function Wizard({ story }: { story: Story }) {
   if (d.phase === "reveal") {
     const settled = d.scenes.filter((s) => s !== null).length;
     const allSettled = settled === d.scenes.length;
+    // Task 12: the movie's last line, heard in the narrator's voice and confirmed before checkout.
+    const heard = heardNow(d);
+    const nameConfirmed = !!heard?.confirmedAt;
+    const nameCard = (
+      <div className="mt-5 rounded-2xl border-2 border-black/10 bg-white p-4 sm:p-5" data-testid="name-check">
+        <p className="text-lg font-extrabold">🔊 Hear how the movie says {childName}</p>
+        <p className="mt-1 text-sm text-muted">The movie ends with this line, read by its narrator. Listen before you order, so the name sounds just right.</p>
+        <label className="mt-3 block">
+          <span className="text-sm font-bold text-muted">The movie&apos;s last line</span>
+          <textarea
+            className={`${input} resize-none`}
+            rows={3}
+            value={dedicationOf(d)}
+            maxLength={DEDICATION_MAX}
+            autoComplete="off"
+            onChange={(e) => update({ dedication: e.target.value })}
+          />
+        </label>
+        <label className="mt-3 block">
+          <span className="text-sm font-bold text-muted">How do we say {childName}? (optional)</span>
+          <input
+            ref={sayingRef}
+            className={input}
+            placeholder="Maya → MY-uh"
+            value={d.saying}
+            maxLength={SAYING_MAX}
+            autoComplete="off"
+            onChange={(e) => update({ saying: e.target.value })}
+          />
+        </label>
+        <p className="mt-1.5 text-xs text-muted">Spell it the way it sounds. On screen, the name stays as you typed it.</p>
+        {nameError && <p className="mt-3 rounded-2xl bg-amber-50 p-3 text-sm font-bold text-amber-900">{nameError}</p>}
+        <button type="button" onClick={() => void hearName()} disabled={hearing} className="btn btn-ghost mt-3 w-full">
+          {hearing ? "The narrator is recording…" : heard ? "▶ Play it again" : `▶ Hear ${childName}'s name`}
+        </button>
+        {heard && (
+          <audio
+            ref={audioRef}
+            key={heard.ref}
+            src={heard.url}
+            controls
+            preload="auto"
+            className="mt-3 w-full"
+            onCanPlay={(e) => {
+              // A fresh recording plays once on its own (the family just asked for it); a restored one waits.
+              if (justRecorded.current !== heard.ref) return;
+              justRecorded.current = "";
+              void e.currentTarget.play().catch(() => undefined);
+            }}
+          />
+        )}
+        {heard && !heard.confirmedAt && (
+          <div className="mt-3 grid gap-2 sm:grid-cols-2">
+            <button type="button" onClick={confirmName} className="btn btn-primary">
+              ✓ Sounds right
+            </button>
+            <button type="button" onClick={() => sayingRef.current?.focus()} className="btn btn-ghost">
+              Change how it&apos;s said
+            </button>
+          </div>
+        )}
+        {nameConfirmed && <p className="mt-3 font-bold text-emerald-700">✓ Sounds right. The movie will say it just like this.</p>}
+      </div>
+    );
     const trailerReady = allSettled && frames.length > 0;
     const firstDone = d.scenes.some(Boolean);
     const painted = d.scenes.filter(Boolean).length;
@@ -838,6 +1289,9 @@ export default function Wizard({ story }: { story: Story }) {
     const shotsBusy = d.shots.some((x) => x.state === "working");
     const showStudio = studio || d.shots.some((x) => x.state !== "idle");
     const shotsFailed = d.shots.filter((x) => x.state === "failed");
+    // The frames test's short preview (task 11): the first scenes, then the story stops on a question.
+    const shown = studio ? story.scenes.length : previewSceneCount(d.frames?.variant, story.scenes.length);
+    const hidden = story.scenes.length - shown;
     return (
       <div className="mt-6 space-y-6 pb-24 sm:pb-0">
         {notice && <p className="animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
@@ -872,13 +1326,23 @@ export default function Wizard({ story }: { story: Story }) {
             <a href="#order" className="btn btn-ghost text-lg">
               Get the full movie
             </a>
+            {!!d.trailers?.length && (
+              <p className="text-sm text-muted sm:col-span-2">
+                Your trailer video{d.trailers.length > 1 ? "s" : ""}:{" "}
+                {d.trailers.map((u, i) => (
+                  <a key={u} href={u} target="_blank" rel="noopener" className="mr-2 font-bold text-accent underline">
+                    {d.trailers!.length > 1 ? `video ${i + 1}` : "open"}
+                  </a>
+                ))}
+              </p>
+            )}
           </div>
         </section>
 
         <section>
           <h3 className="font-display text-2xl font-bold">Scenes from {childName}&apos;s movie</h3>
           <div className="mt-4 space-y-5">
-            {story.scenes.map((scene, i) => {
+            {story.scenes.slice(0, shown).map((scene, i) => {
               const s = d.scenes[i];
               return (
                 <figure key={scene.key} className="card animate-rise overflow-hidden" style={{ animationDelay: `${i * 70}ms` }}>
@@ -886,7 +1350,7 @@ export default function Wizard({ story }: { story: Story }) {
                     {s ? (
                       // eslint-disable-next-line @next/next/no-img-element
                       <img src={s.url} alt={`Scene ${i + 1} starring ${childName}`} className="h-full w-full animate-pop object-cover" />
-                    ) : s === false ? (
+                    ) : s === false || s === undefined ? (
                       <div className="grid h-full place-items-center p-4 text-center font-bold text-muted">
                         🎨 This scene will be painted for the full movie
                       </div>
@@ -910,6 +1374,34 @@ export default function Wizard({ story }: { story: Story }) {
                 </figure>
               );
             })}
+            {hidden > 0 && (
+              <figure
+                data-testid="cliffhanger"
+                className={`card relative animate-rise overflow-hidden bg-gradient-to-br ${story.theme} p-6 text-center text-white sm:p-8`}
+                style={{ animationDelay: `${shown * 70}ms` }}
+              >
+                <p className="text-xs font-extrabold tracking-[0.2em] text-white/80 uppercase">To be continued…</p>
+                <h4 className="mt-2 font-display text-2xl leading-tight font-bold sm:text-3xl">{personalize(story.question, childName)}</h4>
+                <div className="mt-5 flex justify-center gap-2" aria-hidden>
+                  {story.scenes.slice(shown).map((scene, j) => (
+                    <div
+                      key={scene.key}
+                      className="flex aspect-[3/4] w-16 flex-col items-center justify-center gap-1 rounded-2xl bg-white/15 ring-1 ring-white/30 backdrop-blur sm:w-20"
+                    >
+                      <span className="text-xl">🔒</span>
+                      <span className="text-xs font-bold text-white/85">Scene {shown + j + 1}</span>
+                    </div>
+                  ))}
+                </div>
+                <figcaption className="mx-auto mt-5 max-w-md text-white/90">
+                  The answer is in {childName}&apos;s full movie: {hidden} more {hidden === 1 ? "scene" : "scenes"}, painted just for{" "}
+                  {childName}, with the narrator saying {childName}&apos;s name.
+                </figcaption>
+                <a href="#order" className="btn mt-5 bg-white text-base text-foreground shadow-lg hover:bg-white/90 sm:text-lg">
+                  Find out in the full movie
+                </a>
+              </figure>
+            )}
           </div>
         </section>
 
@@ -974,7 +1466,16 @@ export default function Wizard({ story }: { story: Story }) {
               </div>
               {newPhotos && (
                 <div className="space-y-3 rounded-2xl bg-white p-3">
-                  <PhotoSlots photos={photos} name={childName} onAdd={addPhotos} onRemove={removePhoto} />
+                  <PhotoSlots
+                    photos={photos}
+                    name={childName}
+                    preparing={preparing}
+                    open
+                    onAdd={(f, slot, replace) => void addPhotos(f, slot, replace)}
+                    onRemove={removePhoto}
+                    onCrop={setCropping}
+                  />
+                  {cropDialog}
                   {formError && <p className="text-sm font-bold text-red-700">{formError}</p>}
                   <button onClick={swapPhotos} disabled={!!studioBusy || !photos.length} className="btn btn-primary w-full">
                     {studioBusy === "portrait" ? "Uploading and painting…" : "Use these photos · paint 4 portraits ($0.16)"}
@@ -1187,19 +1688,26 @@ export default function Wizard({ story }: { story: Story }) {
             <button onClick={startOver} className="text-sm font-bold text-muted underline">
               Start over with different photos
             </button>
+            <button onClick={deletePreview} className="text-xs text-muted underline">
+              Delete my photos and this preview
+            </button>
           </div>
         )}
 
         <section id="order" className="card scroll-mt-24 p-6 sm:p-8">
           <h3 className="font-display text-2xl font-bold sm:text-3xl">Get {childName}&apos;s full movie</h3>
+          {!salesOpen && (
+            <p className="mt-3 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">
+              🎟️ Ordering isn&apos;t open yet. Your free preview is saved on this device, and nothing will be charged.
+            </p>
+          )}
           <ul className="mt-3 grid gap-1.5 text-muted sm:grid-cols-2">
-            <li>🎬 The whole adventure, animated</li>
-            <li>🎙️ Narration that says {childName}&apos;s name</li>
-            <li>🎵 Original music</li>
-            <li>📩 Delivered by email within 48 hours</li>
+            {MOVIE_POINTS.map((p) => (
+              <li key={p}>{p.replace("your child's", `${childName}'s`)}</li>
+            ))}
           </ul>
-          <div className="mt-5 grid gap-3 sm:grid-cols-2">
-            {(Object.keys(OFFERS) as OfferKey[]).map((k) => (
+          <div className={`mt-5 grid gap-3 ${OFFERS_ON_SALE.length > 1 ? "sm:grid-cols-2" : ""}`}>
+            {OFFERS_ON_SALE.map((k) => (
               <label
                 key={k}
                 className={`relative cursor-pointer rounded-2xl border-2 p-4 transition ${
@@ -1220,18 +1728,78 @@ export default function Wizard({ story }: { story: Story }) {
                     {d.offer === k ? "✓" : ""}
                   </span>
                 </span>
-                <span className="mt-1 block font-display text-3xl font-bold">{formatUsd(OFFERS[k].priceCents)}</span>
+                <span className="mt-1 block font-display text-3xl font-bold">
+                  {usd(priceFor(k))} <span className="text-base font-extrabold text-muted">once</span>
+                </span>
                 <span className="text-sm text-muted">
-                  {k === "pack3" ? `${perMovie("pack3")} per movie · pick 2 more stories later` : `${story.title} starring ${childName}`}
+                  {k === "pack3" ? `${perMovie("pack3", packCents)} per movie · pick 2 more stories later` : `${story.title} starring ${childName}`}
                 </span>
               </label>
             ))}
           </div>
+          {salesOpen && nameCard}
+          {salesOpen && (
+            <p className="mt-4 text-sm text-muted">
+              One-time payment of <strong className="text-foreground">{usd(priceFor(d.offer))}</strong>, no subscription. Your
+              movie is due by{" "}
+              <strong className="text-foreground">
+                <DueBy hours={MOVIE.deliveryHours} />
+              </strong>
+              . If you&apos;re unhappy, reply within {MOVIE.refundDays} days of delivery with your order number: we can fix it or
+              refund you in full to your original payment method, whichever you prefer. If we can&apos;t deliver, you get a full
+              refund. Your statutory rights are unaffected.
+            </p>
+          )}
           {payError && <p className="mt-4 rounded-2xl bg-amber-50 p-4 font-bold text-amber-900">{payError}</p>}
-          <button onClick={checkout} disabled={paying || !allSettled} className="btn btn-primary mt-5 w-full text-lg">
-            {!allSettled ? `Finishing the preview… (${settled}/${d.scenes.length})` : paying ? "Opening secure checkout…" : "Continue to checkout →"}
-          </button>
-          <p className="mt-3 text-center text-sm text-muted">🔒 Secure payment by Stripe · 💛 Love it or your money back</p>
+          {salesOpen ? (
+            <button onClick={() => void checkout()} disabled={paying || !allSettled || !nameConfirmed} className="btn btn-primary mt-5 w-full text-lg">
+              {!allSettled
+                ? `Finishing the preview… (${settled}/${d.scenes.length})`
+                : !nameConfirmed
+                  ? `Hear ${childName}'s name first ↑`
+                  : paying
+                    ? "Opening secure checkout…"
+                    : `Secure checkout · ${usd(priceFor(d.offer))} →`}
+            </button>
+          ) : (
+            <button disabled className="btn btn-primary mt-5 w-full text-lg">
+              Ordering opens soon
+            </button>
+          )}
+          {salesOpen && (
+            <p className="mt-3 text-center text-sm text-muted">🔒 Secure payment by Stripe · 💛 Love it or your money back</p>
+          )}
+          {salesOpen &&
+            (codeOpen ? (
+              <div className="mt-4 rounded-2xl bg-orange-50 p-4" data-testid="code-box">
+                <label className="block text-sm font-bold" htmlFor="movie-code">
+                  Gift or pack code
+                </label>
+                <div className="mt-2 flex gap-2">
+                  <input
+                    id="movie-code"
+                    value={code}
+                    onChange={(e) => setCode(e.target.value.toUpperCase())}
+                    placeholder="GIFT-XXXX-XXXX-XXXX"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="min-w-0 flex-1 rounded-xl border-2 border-black/10 bg-white px-3 py-2 font-mono tracking-wide"
+                  />
+                  <button
+                    onClick={() => void checkout(code.trim())}
+                    disabled={paying || !allSettled || !nameConfirmed || code.trim().length < 10}
+                    className="btn btn-primary px-4"
+                  >
+                    Use code
+                  </button>
+                </div>
+                <p className="mt-2 text-xs text-muted">One code pays for this movie. Nothing is charged to a card.</p>
+              </div>
+            ) : (
+              <button onClick={() => setCodeOpen(true)} className="mt-3 block w-full text-center text-sm font-bold text-accent underline">
+                Have a gift or pack code?
+              </button>
+            ))}
         </section>
 
         <div className="pb-safe fixed inset-x-0 bottom-0 z-30 border-t border-black/5 bg-white/90 px-4 pt-3 backdrop-blur-md sm:hidden">
@@ -1240,7 +1808,7 @@ export default function Wizard({ story }: { story: Story }) {
               ▶ Trailer
             </button>
             <a href="#order" className="btn btn-primary flex-[2] px-3">
-              Get the movie · from {formatUsd(OFFERS.single.priceCents)}
+              {salesOpen ? `Get the movie · ${usd(OFFERS.single.priceCents)}` : "Full movie: opening soon"}
             </a>
           </div>
         </div>
@@ -1253,8 +1821,10 @@ export default function Wizard({ story }: { story: Story }) {
             avatarUrl={d.avatar?.url}
             frames={frames}
             film={show === "film"}
+            question={show === "trailer" && hidden > 0 ? personalize(story.question, childName) : undefined}
             music={story.music?.url || d.music || undefined}
             lang={narration?.lang ?? "en"}
+            onExport={show === "trailer" ? exportTrailer : undefined}
             onClose={() => setShow("")}
           />
         )}
@@ -1293,6 +1863,22 @@ export default function Wizard({ story }: { story: Story }) {
               onChange={(e) => update({ name: e.target.value })}
             />
           </label>
+          {/* Task 12: an unusual name gets a spelling for the narrator; captions keep the name as typed. */}
+          <details className="-mt-3 text-sm" open={!!d.saying}>
+            <summary className="cursor-pointer font-bold text-accent">Unusual name? Tell us how to say it</summary>
+            <label className="mt-2 block">
+              <span className="text-muted">Spell {d.name.trim() ? `${d.name.trim()}` : "it"} the way it sounds (optional)</span>
+              <input
+                className={input}
+                placeholder="Maya → MY-uh"
+                value={d.saying}
+                maxLength={SAYING_MAX}
+                autoComplete="off"
+                onChange={(e) => update({ saying: e.target.value })}
+              />
+            </label>
+            <p className="mt-1.5 text-xs text-muted">You&apos;ll hear the narrator say it before you order. On screen, the name stays as you typed it.</p>
+          </details>
           <div>
             <p className="mb-2 font-bold">How old is {d.name.trim() || "your child"}?</p>
             <div className="flex flex-wrap gap-2">
@@ -1320,13 +1906,17 @@ export default function Wizard({ story }: { story: Story }) {
       {d.step === 2 && (
         <div key="s2" className="mt-6 animate-rise space-y-5">
           <div>
-            <h2 className="font-display text-2xl font-bold sm:text-3xl">Add photos of {childName}</h2>
-            <p className="mt-1 text-muted">
-              Good photos make a movie that really looks like {childName}. Fill the slots, or select several photos at
-              once<span className="hidden sm:inline">, or drag them here</span>.
-            </p>
+            <h2 className="font-display text-2xl font-bold sm:text-3xl">Add a photo of {childName}</h2>
+            <p className="mt-1 text-muted">A clear photo makes a movie that really looks like {childName}. It stays on this device until you create the preview.</p>
           </div>
-          <PhotoSlots photos={photos} name={childName} onAdd={addPhotos} onRemove={removePhoto} />
+          <PhotoSlots
+            photos={photos}
+            name={childName}
+            preparing={preparing}
+            onAdd={(f, slot, replace) => void addPhotos(f, slot, replace)}
+            onRemove={removePhoto}
+            onCrop={setCropping}
+          />
           {!photos.length && d.photoRefs.length > 0 && (
             <p className="rounded-2xl bg-emerald-50 p-3 text-sm font-bold text-emerald-800">
               ✓ {d.photoRefs.length} photo{d.photoRefs.length > 1 ? "s" : ""} already uploaded. Add new ones to replace them.
@@ -1353,13 +1943,10 @@ export default function Wizard({ story }: { story: Story }) {
               checked={d.consent}
               onChange={(e) => update({ consent: e.target.checked })}
             />
-            <span className="text-sm">
-              I&apos;m {childName}&apos;s parent, grandparent or guardian, or I have their permission to use these photos to create the
-              movie.
-            </span>
+            <span className="text-sm">{consentText(childName)}</span>
           </label>
           <p className="text-sm text-muted">
-            🔒 Used only for this movie. Never shared or used to train AI. Deleted automatically within 31 days.{" "}
+            🔒 Used only for this movie, never sold or used to train AI. Deleted automatically within 31 days, or right away from the preview page.{" "}
             <Link href="/privacy" className="underline">
               Privacy
             </Link>
@@ -1369,7 +1956,7 @@ export default function Wizard({ story }: { story: Story }) {
 
       {d.step === 3 && (
         <div key="s3" className="mt-6 animate-rise space-y-5">
-          <h2 className="font-display text-2xl font-bold sm:text-3xl">Last step! Where should we send updates?</h2>
+          <h2 className="font-display text-2xl font-bold sm:text-3xl">Last step! Your email</h2>
           <label className="block">
             <span className="text-sm font-bold text-muted">Your email</span>
             <input
@@ -1395,7 +1982,8 @@ export default function Wizard({ story }: { story: Story }) {
             </p>
           </div>
           <p className="text-xs text-muted">
-            The preview is free. We&apos;ll only email you about your preview and movie. By continuing you agree to our{" "}
+            The preview is free and appears right here. We use your email only for your order and your movie, never for ads.
+            By continuing you agree to our{" "}
             <Link href="/terms" className="underline">
               Terms
             </Link>{" "}
@@ -1408,6 +1996,7 @@ export default function Wizard({ story }: { story: Story }) {
         </div>
       )}
 
+      {notice && <p className="mt-5 animate-pop rounded-2xl bg-emerald-50 p-4 font-bold text-emerald-800">💚 {notice}</p>}
       {formError && (
         <p role="alert" className="mt-5 animate-pop rounded-2xl bg-red-50 p-3 font-bold text-red-700">
           {formError}
@@ -1431,6 +2020,7 @@ export default function Wizard({ story }: { story: Story }) {
           {d.step === 3 ? `Create ${d.name.trim() ? `${d.name.trim()}'s` : "the"} free preview ✨` : "Continue →"}
         </button>
       </div>
+      {cropDialog}
     </form>
   );
 }

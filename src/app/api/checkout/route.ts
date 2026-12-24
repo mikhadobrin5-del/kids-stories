@@ -1,83 +1,46 @@
-import { z } from "zod";
+import { trackPriceCheckout, trackStage } from "@/lib/analytics";
+import { openSession, readOrderInput } from "@/lib/checkout";
+import { CONSENT_VERSION } from "@/lib/consent";
+import type { PriceGroup } from "@/lib/experiment";
 import { guard } from "@/lib/guard";
-import { isRef } from "@/lib/storage";
-import { BRAND, OFFERS } from "@/lib/offers";
-import { getStory } from "@/lib/stories";
-import { siteUrl, stripe } from "@/lib/stripe";
+import { packPriceFor } from "@/lib/offers";
+import { orderForDraft } from "@/lib/orders";
+import { dropOrderOfDeletedPreview } from "@/lib/privacy";
+import { CLOSED_NOTE, liveMode, sales } from "@/lib/sales";
+import { siteUrl } from "@/lib/stripe";
 
-const ref = z.string().refine(isRef, "invalid asset");
-
-const Order = z.object({
-  story: z.string(),
-  offer: z.enum(["single", "pack3"]),
-  childName: z.string().trim().min(1).max(40),
-  relationship: z.string().max(40),
-  occasion: z.string().max(40).default(""),
-  age: z.number().min(0.5).max(14).nullable().default(null),
-  email: z.email().max(200),
-  photoRefs: z.array(ref).min(1).max(4),
-  look: z.enum(["real", "toon"]).default("real"),
-  avatarRef: ref,
-  sceneRefs: z.array(ref).max(8),
-});
-
-// Creates a Stripe Checkout session. The whole order lives in the session metadata,
-// so the MVP needs no database: the Stripe dashboard is the order list.
+// A preview's order step: the order (one per preview and offer) and its Stripe Checkout Session.
 export async function POST(request: Request) {
   const refused = guard(request, "checkout");
   if (refused) return refused;
-  if (!process.env.STRIPE_SECRET_KEY) {
+  const state = sales();
+  if (!state.open) {
     return Response.json(
-      { error: "Checkout is opening very soon. Your preview is saved on this device.", code: "payments_off" },
+      { error: `${CLOSED_NOTE} Your preview is saved on this device.`, code: state.reason === "paused" ? "paused" : "payments_off" },
       { status: 503 },
     );
   }
-  const parsed = Order.safeParse(await request.json().catch(() => null));
-  if (!parsed.success) return Response.json({ error: "Some order details are missing." }, { status: 400 });
-  const o = parsed.data;
-  const story = getStory(o.story);
-  if (!story) return Response.json({ error: "Unknown story." }, { status: 400 });
-  const offer = OFFERS[o.offer];
-  const base = siteUrl(request);
-
+  const body = (await request.json().catch(() => null)) as { packPrice?: unknown } | null;
   try {
-    const session = await stripe().checkout.sessions.create({
-      mode: "payment",
-      customer_email: o.email,
-      line_items: [
-        {
-          quantity: 1,
-          price_data: {
-            currency: "usd",
-            unit_amount: offer.priceCents,
-            product_data: {
-              name: `${story.title} starring ${o.childName}`,
-              description:
-                offer.movies > 1
-                  ? `${offer.movies} personalized animated movies. Pick the other stories after checkout.`
-                  : "Personalized animated movie, delivered by email.",
-            },
-          },
-        },
-      ],
-      metadata: {
-        brand: BRAND,
-        story: story.slug,
-        offer: offer.key,
-        child_name: o.childName,
-        relationship: o.relationship,
-        occasion: o.occasion,
-        age: o.age === null ? "" : String(o.age),
-        look: o.look,
-        ...Object.fromEntries(o.photoRefs.map((u, i) => [i ? `photo_${i + 1}` : "photo", u])),
-        avatar: o.avatarRef,
-        ...Object.fromEntries(o.sceneRefs.map((u, i) => [`scene_${i + 1}`, u])),
-      },
-      allow_promotion_codes: true,
-      success_url: `${base}/success?session_id={CHECKOUT_SESSION_ID}`,
-      cancel_url: `${base}/create/${story.slug}?cancelled=1`,
-    });
-    return Response.json({ url: session.url });
+    const input = await readOrderInput(body);
+    if (!input.ok) return input.response;
+    // The pack's price test (task 14): the pack price this family was shown, if it is one of the prices on test. The
+    // order remembers the group whatever it buys (the test compares money per visitor); only a pack is charged it.
+    const shown = packPriceFor(body?.packPrice);
+    const group = shown ? (`p${shown}` as PriceGroup) : null;
+    const order = await orderForDraft(
+      input.draftId,
+      { ...input.content, ...(group ? { priceVariant: group } : {}) },
+      CONSENT_VERSION,
+      new Date(),
+      input.content.offer === "pack3" && shown ? shown : undefined,
+    );
+    // Deleted while this click was on its way (after the check above): the order must not be paid for.
+    if (await dropOrderOfDeletedPreview(order)) return Response.json({ error: "This preview was deleted. Please start a new one.", code: "deleted" }, { status: 410 });
+    const reply = await openSession(order, siteUrl(request));
+    await trackStage("checkout", input.draftId, liveMode() ? "live" : "test"); // anonymous: a keyed hash of the draft id
+    if (group) await trackPriceCheckout(input.draftId, group, liveMode() ? "live" : "test");
+    return Response.json(reply);
   } catch (e) {
     console.error("checkout failed", e);
     return Response.json({ error: "Checkout is unavailable right now. Please try again." }, { status: 502 });

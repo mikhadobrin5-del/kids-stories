@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { shareLink, sharedNote } from "@/lib/share-link";
 import type { Lang } from "@/lib/stories";
 
 // A "movie trailer" made in the browser from the preview frames: title card, the 5 scenes with
@@ -41,6 +42,13 @@ type Props = {
   music?: string;
   /** Language of the title and end cards (the captions come already written). */
   lang?: Lang;
+  /** The short preview's cliffhanger (the frames test, task 11), shown on the end card under "To be continued". */
+  question?: string;
+  /**
+   * Task 13: saves the trailer as a video made on our server. Gets the trailer's layers and soundtrack, sends them
+   * and resolves to the private link of the video (it works on any device, the page may be closed meanwhile).
+   */
+  onExport?: (form: FormData) => Promise<string>;
   onClose: () => void;
 };
 
@@ -61,7 +69,7 @@ async function loadAudio(url: string): Promise<AudioBuffer | null> {
 
 /** Schedule the soundtrack and the narrator from the start of the movie. Returns the bus (disconnect to silence) and the sources. */
 function scheduleSoundtrack(
-  ctx: AudioContext,
+  ctx: BaseAudioContext,
   outputs: AudioNode[],
   a: { music: AudioBuffer | null; voices: (AudioBuffer | null)[]; starts: number[] },
   total: number,
@@ -230,7 +238,69 @@ function fitFont(ctx: CanvasRenderingContext2D, text: string, weight: number, si
   } while (ctx.measureText(text).width > maxWidth && s > 24);
 }
 
-function scheduleMusic(ctx: AudioContext, outputs: AudioNode[], duration: number): GainNode {
+/**
+ * A scene's caption layer: the dark band at the bottom, the brand mark and the caption. Drawn over the picture in the
+ * player, and alone on a transparent canvas for the server-made video (task 13), which fades it in the same way.
+ */
+function paintCaption(ctx: CanvasRenderingContext2D, fam: string, brand: string, caption: string, alpha: number, captionAlpha: number) {
+  ctx.globalAlpha = alpha;
+  const g = ctx.createLinearGradient(0, H * 0.5, 0, H);
+  g.addColorStop(0, "rgba(13,8,38,0)");
+  g.addColorStop(1, "rgba(13,8,38,0.88)");
+  ctx.fillStyle = g;
+  ctx.fillRect(0, H * 0.5, W, H * 0.5);
+
+  ctx.globalAlpha = alpha * 0.8;
+  ctx.textAlign = "right";
+  ctx.fillStyle = "#fff";
+  ctx.font = `700 22px ${fam}`;
+  ctx.shadowColor = "rgba(0,0,0,0.5)";
+  ctx.shadowBlur = 8;
+  ctx.fillText(`🎬 ${brand}`, W - 36, 50);
+
+  ctx.globalAlpha = alpha * captionAlpha;
+  ctx.textAlign = "center";
+  ctx.font = `700 46px ${fam}`;
+  const lines = wrap(ctx, caption, W - 160).slice(0, 3);
+  lines.forEach((line, j) => ctx.fillText(line, W / 2, H - 52 - (lines.length - 1 - j) * 58));
+  ctx.shadowBlur = 0;
+}
+
+/** 16-bit mono WAV of a rendered soundtrack (the server mixes it under the video as it is). */
+function wavOf(buf: AudioBuffer): Blob {
+  const data = buf.getChannelData(0);
+  const out = new DataView(new ArrayBuffer(44 + data.length * 2));
+  const text = (at: number, t: string) => [...t].forEach((ch, i) => out.setUint8(at + i, ch.charCodeAt(0)));
+  text(0, "RIFF");
+  out.setUint32(4, 36 + data.length * 2, true);
+  text(8, "WAVE");
+  text(12, "fmt ");
+  out.setUint32(16, 16, true);
+  out.setUint16(20, 1, true); // PCM
+  out.setUint16(22, 1, true); // mono
+  out.setUint32(24, buf.sampleRate, true);
+  out.setUint32(28, buf.sampleRate * 2, true);
+  out.setUint16(32, 2, true);
+  out.setUint16(34, 16, true);
+  text(36, "data");
+  out.setUint32(40, data.length * 2, true);
+  for (let i = 0; i < data.length; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, data[i])) * 0x7fff, true);
+  return new Blob([out.buffer], { type: "audio/wav" });
+}
+
+/** The stored reference behind a picture's or clip's address (our media route), or the provider's address itself. */
+function refOf(url: string): string {
+  if (url.startsWith("/api/media?")) return new URLSearchParams(url.slice(url.indexOf("?") + 1)).get("ref") ?? "";
+  return url;
+}
+
+const canvasBlob = (c: HTMLCanvasElement, type: string, quality?: number) =>
+  new Promise<Blob>((resolve, reject) => c.toBlob((b) => (b ? resolve(b) : reject(new Error("canvas"))), type, quality));
+
+/** The soundtrack's sample rate in the server-made video: plenty for music and a narrator, small to send. */
+const EXPORT_RATE = 22_050;
+
+function scheduleMusic(ctx: BaseAudioContext, outputs: AudioNode[], duration: number): GainNode {
   const master = ctx.createGain();
   const t0 = ctx.currentTime + 0.05;
   master.gain.setValueAtTime(0.0001, t0);
@@ -321,6 +391,8 @@ export default function Trailer({
   film = false,
   music,
   lang = "en",
+  question,
+  onExport,
   onClose,
 }: Props) {
   const words = WORDS[lang];
@@ -347,6 +419,7 @@ export default function Trailer({
   const [muted, setMuted] = useState(false);
   const [rec, setRec] = useState<Rec>({ state: "idle" });
   const [canRecord, setCanRecord] = useState(false);
+  const [exp, setExp] = useState<{ state: "idle" | "sending" | "done" | "error"; url?: string; error?: string; note?: string }>({ state: "idle" });
 
   const [total, setTotal] = useState(INTRO + frames.length * SCENE + OUTRO);
   const host = typeof window === "undefined" ? "" : window.location.host;
@@ -442,28 +515,7 @@ export default function Trailer({
         } else {
           backdrop(alpha, u);
         }
-        ctx.globalAlpha = alpha;
-        const g = ctx.createLinearGradient(0, H * 0.5, 0, H);
-        g.addColorStop(0, "rgba(13,8,38,0)");
-        g.addColorStop(1, "rgba(13,8,38,0.88)");
-        ctx.fillStyle = g;
-        ctx.fillRect(0, H * 0.5, W, H * 0.5);
-
-        ctx.globalAlpha = alpha * 0.8;
-        ctx.textAlign = "right";
-        ctx.fillStyle = "#fff";
-        ctx.font = `700 22px ${fam}`;
-        ctx.shadowColor = "rgba(0,0,0,0.5)";
-        ctx.shadowBlur = 8;
-        ctx.fillText(`🎬 ${brand}`, W - 36, 50);
-
-        const caption = frames[i]?.caption ?? "";
-        ctx.globalAlpha = alpha * ease((u - 0.5) / 0.6);
-        ctx.textAlign = "center";
-        ctx.font = `700 46px ${fam}`;
-        const lines = wrap(ctx, caption, W - 160).slice(0, 3);
-        lines.forEach((line, j) => ctx.fillText(line, W / 2, H - 52 - (lines.length - 1 - j) * 58));
-        ctx.shadowBlur = 0;
+        paintCaption(ctx, fam, brand, frames[i]?.caption ?? "", alpha, ease((u - 0.5) / 0.6));
       };
 
       const outro = (alpha: number, u: number) => {
@@ -498,13 +550,27 @@ export default function Trailer({
           ctx.globalAlpha = alpha * ease((u - 0.4) / 0.6);
           ctx.fillStyle = "rgba(255,255,255,0.75)";
           ctx.font = `700 26px ${fam}`;
-          ctx.fillText("TO BE CONTINUED…", W / 2, 380);
-          ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
-          fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
-          gradientText(`${childName}'s full movie`, W / 2, 470);
-          ctx.fillStyle = "#fff";
-          ctx.font = `600 32px ${fam}`;
-          ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
+          if (question) {
+            // The short preview stops on its question: "Can Max save the coral city?" (task 11).
+            ctx.fillText("TO BE CONTINUED…", W / 2, 360);
+            ctx.globalAlpha = alpha * ease((u - 0.6) / 0.6);
+            ctx.fillStyle = "#fff";
+            ctx.font = `700 44px ${fam}`;
+            const lines = wrap(ctx, question, W - 200).slice(0, 2);
+            lines.forEach((line, j) => ctx.fillText(line, W / 2, 418 + j * 54));
+            const y = 418 + lines.length * 54 + 52;
+            ctx.globalAlpha = alpha * ease((u - 1.1) / 0.6);
+            fitFont(ctx, `Find out in ${childName}'s full movie`, 700, 50, fam, W - 160);
+            gradientText(`Find out in ${childName}'s full movie`, W / 2, y);
+          } else {
+            ctx.fillText("TO BE CONTINUED…", W / 2, 380);
+            ctx.globalAlpha = alpha * ease((u - 0.8) / 0.6);
+            fitFont(ctx, `${childName}'s full movie`, 700, 76, fam, W - 160);
+            gradientText(`${childName}'s full movie`, W / 2, 470);
+            ctx.fillStyle = "#fff";
+            ctx.font = `600 32px ${fam}`;
+            ctx.fillText("Narrated · Music · Made just for them", W / 2, 530);
+          }
         }
         ctx.fillStyle = "#fff";
         ctx.globalAlpha = alpha * ease((u - 1.6) / 0.6) * 0.7;
@@ -531,7 +597,7 @@ export default function Trailer({
       }
       ctx.globalAlpha = 1;
     },
-    [brand, childName, film, frames, host, storyTitle, words],
+    [brand, childName, film, frames, host, question, storyTitle, words],
   );
 
   // Load the pictures and the brand font, then show the title card as the poster.
@@ -712,6 +778,49 @@ export default function Trailer({
     }
   };
 
+  // Task 13: the trailer as a video file made on our server. The page draws what only it can draw the way the
+  // trailer looks (title card, end card, each scene's caption layer) and mixes the soundtrack offline; the server
+  // animates the pictures, plays the teaser clip and makes the MP4, whether or not this page stays open.
+  const exportVideo = async () => {
+    const a = assets.current;
+    const c = canvasRef.current;
+    if (!a || !c || !onExport) return;
+    if (playing) pause();
+    setExp({ state: "sending" });
+    try {
+      const form = new FormData();
+      draw(INTRO - 0.6);
+      form.append("intro", await canvasBlob(c, "image/jpeg", 0.9), "intro.jpg");
+      draw(a.outroAt + OUTRO - 0.05);
+      form.append("outro", await canvasBlob(c, "image/jpeg", 0.9), "outro.jpg");
+      draw(clock.current.offset > 0 ? Math.min(clock.current.offset, total - 0.001) : INTRO - 0.6); // the player as it was
+      const layer = document.createElement("canvas");
+      layer.width = W;
+      layer.height = H;
+      const lc = layer.getContext("2d");
+      if (!lc) throw new Error("canvas");
+      const segments: object[] = [{ kind: "card", file: "intro", ms: Math.round(INTRO * 1000) }];
+      for (let i = 0; i < frames.length; i++) {
+        const f = frames[i];
+        const ms = Math.round(a.durs[i] * 1000);
+        lc.clearRect(0, 0, W, H);
+        paintCaption(lc, a.family, brand, f.caption, 1, 1);
+        form.append(`o${i}`, await canvasBlob(layer, "image/png"), `o${i}.png`);
+        if (a.clips[i] && f.clip) segments.push({ kind: "clip", ref: refOf(f.clip), overlay: `o${i}`, ms });
+        else segments.push({ kind: "still", ref: refOf(f.url), overlay: `o${i}`, ms, zoomIn: i % 2 === 0 });
+      }
+      segments.push({ kind: "card", file: "outro", ms: Math.round(OUTRO * 1000) });
+      const off = new OfflineAudioContext(1, Math.ceil(total * EXPORT_RATE), EXPORT_RATE);
+      scheduleSoundtrack(off, [off.destination], a, total);
+      form.append("audio", wavOf(await off.startRendering()), "audio.wav");
+      form.append("plan", JSON.stringify({ segments }));
+      setExp({ state: "done", url: await onExport(form) });
+    } catch (e) {
+      console.error("export failed", e);
+      setExp({ state: "error", error: e instanceof Error && e.message !== "canvas" ? e.message : "We couldn't send the trailer. Please try again." });
+    }
+  };
+
   const share = async () => {
     if (!rec.file) return;
     try {
@@ -814,7 +923,29 @@ export default function Trailer({
           <button onClick={toggleMute} className="btn bg-white/10 text-white" aria-label={muted ? "Unmute" : "Mute"}>
             {muted ? "🔇" : "🔊"}
           </button>
-          {canRecord && rec.state !== "done" && (
+          {onExport && !film ? (
+            exp.state === "done" && exp.url ? (
+              <>
+                <a href={exp.url} target="_blank" rel="noopener" className="btn btn-primary">
+                  🎬 Open your video
+                </a>
+                <button
+                  onClick={async () => {
+                    const r = await shareLink(new URL(exp.url!, window.location.href).href, `${childName} ${words.title(storyTitle)}`);
+                    setExp((x) => ({ ...x, note: sharedNote(r) }));
+                  }}
+                  className="btn bg-white text-foreground"
+                >
+                  Send the link to another device
+                </button>
+              </>
+            ) : (
+              <button onClick={exportVideo} disabled={!ready || exp.state === "sending"} className="btn btn-primary">
+                {exp.state === "sending" ? "Sending…" : "⬇ Save as video"}
+              </button>
+            )
+          ) : null}
+          {(!onExport || film) && canRecord && rec.state !== "done" && (
             <button onClick={record} disabled={!ready || recording} className="btn btn-primary">
               {recording ? `Saving… ${Math.round(progress * 100)}%` : "⬇ Save as video"}
             </button>
@@ -832,6 +963,13 @@ export default function Trailer({
             </>
           )}
         </div>
+        {exp.state === "done" && (
+          <p className="mt-3 text-center text-sm text-white/80">
+            {exp.note ||
+              "Your video is being made on our side (a minute or two). You can close this page: the link shows the video on any device."}
+          </p>
+        )}
+        {exp.state === "error" && <p className="mt-3 text-center text-sm text-white/80">{exp.error}</p>}
         {rec.state === "error" && (
           <p className="mt-3 text-center text-sm text-white/70">This browser couldn&apos;t save the video. Try Chrome or Safari.</p>
         )}
