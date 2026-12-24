@@ -268,6 +268,8 @@ export const STORIES: Story[] = [
         "Wondrous orchestral underscore for a children's space-adventure movie: soft twinkling synths and glockenspiel, warm strings and gentle horns. " +
         "Starts with an excited, curious countdown feeling, soars for the rocket flight in the middle, becomes tender for a little lost star, and ends warm and hopeful. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
+      // Composed 2026-12-24 (ElevenLabs Music, 90 s, stored on fal without expiry).
+      url: "https://v3b.fal.media/files/b/0ab7b758/M5KUz8qLzgJMFn3yQm5Zm_music_generated.mp3",
     },
     question: "Can {name} find the little lost star?",
     scenes: [
@@ -387,6 +389,8 @@ export const STORIES: Story[] = [
         "Playful, sunny orchestral underscore for a children's dinosaur adventure: pizzicato strings, woodwinds, marimba and light hand percussion. " +
         "Curious at the start, big and wondrous when a hidden valley appears, cosy and gentle during a rain shower, warm and heartfelt for the goodbye. " +
         "Instrumental only, no vocals, an original melody, soft enough to sit under a narrator.",
+      // Composed 2026-12-24 (ElevenLabs Music, 90 s, stored on fal without expiry).
+      url: "https://v3b.fal.media/files/b/0ab7b758/DVHTGrkfyUvZmxZGIgd0N_music_generated.mp3",
     },
     question: "Who is waiting for {name} in the secret valley?",
     scenes: [
