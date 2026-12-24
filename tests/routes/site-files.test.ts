@@ -91,3 +91,16 @@ describe("the site's own pictures and sample film", () => {
     expect(siteFile(STORIES[0].image!)).toBe(STORIES[0].image); // no bucket: as before
   });
 });
+
+describe("a clip in our bucket (/api/media)", () => {
+  it("is redirected to a signed link, and streamed only when the player asks and the file is ours", async () => {
+    vi.stubGlobal("fetch", async () => new Response(new Uint8Array([1]), { headers: { "content-type": "video/mp4" } }));
+    const { GET } = await import("@/app/api/media/route");
+    const ask = (ref: string, extra = "") => GET(new Request(`https://site.test/api/media?ref=${encodeURIComponent(ref)}${extra}`));
+    const clip = "b2:previews/0123456789abcdef0123.mp4";
+    expect((await ask(clip)).status).toBe(302);
+    expect((await ask(clip, "&stream=1")).headers.get("content-type")).toBe("video/mp4");
+    expect((await ask(FILM, "&stream=1")).status).toBe(302); // never a proxy for files that aren't ours
+    expect((await ask("b2:photos/0123456789abcdef0123.jpg")).status).toBe(404);
+  });
+});

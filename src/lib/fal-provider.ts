@@ -13,7 +13,7 @@ const MODEL: Record<JobKind, string> = { still: IMAGE_MODEL, clip: VIDEO_MODEL, 
 
 /** Signature for the webhook URL, so only fal (which got the URL from us) can nudge the worker for an order. */
 function hookSig(orderId: string): string | null {
-  const key = process.env.STUDIO_KEY;
+  const key = process.env.STUDIO_KEY?.trim();
   return key ? createHmac("sha256", key).update(`tmm-production-hook:${orderId}`).digest("base64url") : null;
 }
 

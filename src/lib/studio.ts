@@ -7,6 +7,9 @@ import { createHmac, timingSafeEqual } from "node:crypto";
 
 export const STUDIO_COOKIE = "tmm_studio";
 
+/** The key as set in Vercel; a space or line break pasted around it would lock the team out. */
+export const studioKey = () => process.env.STUDIO_KEY?.trim();
+
 const token = (key: string) => createHmac("sha256", key).update("tmm-studio-v1").digest("base64url");
 
 function same(a: string, b: string): boolean {
@@ -25,11 +28,11 @@ function cookie(request: Request, name: string): string {
 }
 
 export function studioKeySet(): boolean {
-  return Boolean(process.env.STUDIO_KEY);
+  return Boolean(studioKey());
 }
 
 export function isStudio(request: Request): boolean {
-  const key = process.env.STUDIO_KEY;
+  const key = studioKey();
   if (!key) return true;
   return same(cookie(request, STUDIO_COOKIE), token(key));
 }
@@ -41,13 +44,13 @@ export function isStudio(request: Request): boolean {
 export function isStudioAdmin(request: Request): boolean {
   // The cookie is read first on purpose: a GET handler that never touches the request would be prerendered.
   const given = cookie(request, STUDIO_COOKIE);
-  const key = process.env.STUDIO_KEY;
+  const key = studioKey();
   return Boolean(key) && same(given, token(key!));
 }
 
 /** The cookie value for a correct key, or null. */
 export function studioToken(given: string): string | null {
-  const key = process.env.STUDIO_KEY;
-  if (!key || !same(given, key)) return null;
+  const key = studioKey();
+  if (!key || !same(given.trim(), key)) return null;
   return token(key);
 }

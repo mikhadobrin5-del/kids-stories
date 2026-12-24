@@ -58,7 +58,7 @@ const MUSIC_UNDER = 0.16;
 
 async function loadAudio(url: string): Promise<AudioBuffer | null> {
   try {
-    const r = await fetch(url, { mode: "cors", signal: AbortSignal.timeout(60_000) });
+    const r = await fetch(readable(url), { mode: "cors", signal: AbortSignal.timeout(60_000) });
     if (!r.ok) return null;
     // AudioBuffers aren't tied to a context, so decode offline and play them in the live one later.
     return await new OfflineAudioContext(2, 44_100, 44_100).decodeAudioData(await r.arrayBuffer());
@@ -144,7 +144,7 @@ async function loadClip(url: string): Promise<HTMLVideoElement | null> {
   video.preload = "auto";
   video.crossOrigin = "anonymous";
   try {
-    const r = await fetch(url, { mode: "cors", signal: AbortSignal.timeout(90_000) });
+    const r = await fetch(readable(url), { mode: "cors", signal: AbortSignal.timeout(90_000) });
     if (!r.ok) throw new Error(`clip ${r.status}`);
     video.src = URL.createObjectURL(await r.blob());
   } catch {
@@ -287,6 +287,9 @@ function wavOf(buf: AudioBuffer): Blob {
   for (let i = 0; i < data.length; i++) out.setInt16(44 + i * 2, Math.max(-1, Math.min(1, data[i])) * 0x7fff, true);
   return new Blob([out.buffer], { type: "audio/wav" });
 }
+
+/** A clip's or a narration's address the page may read into memory (our media route streams files of our bucket). */
+const readable = (url: string) => (url.startsWith("/api/media?") ? `${url}&stream=1` : url);
 
 /** The stored reference behind a picture's or clip's address (our media route), or the provider's address itself. */
 function refOf(url: string): string {
