@@ -18,9 +18,20 @@ export const JOB_ID = /^[0-9a-f-]{16,64}$/;
 export const isOrderRef = (ref: unknown): boolean => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
 
 let s3: S3Client | null = null;
+function keys() {
+  // Pasted by hand in Vercel: a space or a line break around a value must not break every upload.
+  const [B2_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET, B2_ENDPOINT] = ["B2_KEY_ID", "B2_APPLICATION_KEY", "B2_BUCKET", "B2_ENDPOINT"].map((k) => process.env[k]?.trim());
+  return B2_KEY_ID && B2_APPLICATION_KEY && B2_BUCKET && B2_ENDPOINT ? { B2_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET, B2_ENDPOINT } : null;
+}
+
 function b2(): { client: S3Client; bucket: string } | null {
-  const { B2_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET, B2_ENDPOINT } = process.env;
-  if (!B2_KEY_ID || !B2_APPLICATION_KEY || !B2_BUCKET || !B2_ENDPOINT) return null;
+  const set = keys();
+  if (!set) return null;
+  const { B2_KEY_ID, B2_APPLICATION_KEY, B2_BUCKET, B2_ENDPOINT } = set;
+  for (const [name, v] of Object.entries({ B2_KEY_ID, B2_APPLICATION_KEY })) {
+    // Says what is wrong with a mistyped key, never the key.
+    if (!/^[\x21-\x7e]+$/.test(v)) throw new Error(`${name} has spaces or non-Latin characters inside (${v.length} characters): paste it again`);
+  }
   const host = B2_ENDPOINT.replace(/^https?:\/\//, "");
   s3 ??= new S3Client({
     endpoint: `https://${host}`,
@@ -82,7 +93,7 @@ export async function storePreviewFile(id: string, ext: "jpg" | "png" | "wav" | 
 }
 
 /** True when private storage (B2) is configured. Without it, results stay at fal (30 days, public by URL). */
-export const privateStorage = () => b2() !== null;
+export const privateStorage = () => keys() !== null;
 
 /**
  * Keep a paid order's file under orders/<order id>/ (kept for the movie's lifetime, removed by an erase).

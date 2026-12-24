@@ -81,6 +81,12 @@ describe("the site's own pictures and sample film", () => {
     const r = await get(siteFile(STORIES[0].image!));
     expect(r.status).toBe(302);
     expect(r.headers.get("location")).toBe(STORIES[0].image);
+    down = false;
+    vi.stubEnv("B2_KEY_ID", " id\n"); // pasted with a line break: still works
+    expect((await get(siteFile(STORIES[0].image!))).status).toBe(200);
+    vi.stubEnv("B2_KEY_ID", "keyID: ключ"); // the wrong thing pasted: the source, and a clear message in the log
+    expect((await get(siteFile(STORIES[0].image!))).status).toBe(302);
+    expect(JSON.stringify(vi.mocked(console.error).mock.lastCall?.map(String))).toContain("B2_KEY_ID has spaces");
     vi.stubEnv("B2_KEY_ID", "");
     expect(siteFile(STORIES[0].image!)).toBe(STORIES[0].image); // no bucket: as before
   });
