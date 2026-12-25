@@ -83,6 +83,8 @@ export type OutboxKind =
   | "studio-dispute"
   // Task 09: "Find my order" sends the order's status page (and the movie's link) to the order's own address.
   | "customer-lookup"
+  // "My movies": a one-time sign-in link to the page with everything the family bought.
+  | "customer-family"
   // Tasks 14–15: a pack or gift code with movies left runs out in a month.
   | "customer-credit-reminder";
 

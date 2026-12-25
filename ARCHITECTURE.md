@@ -75,6 +75,14 @@ studio tools, then a reservation of the call's estimated cost from today's budge
 | `/api/gift/card` (GET) | `?t=` card link or `?k=` buyer key: who/from/note, code, movies left, valid until | — | — |
 | `/api/gift/replace` | `{k}`: new code and card link; the old ones stop working | — | — |
 
+### "My movies" (`/family`, `src/lib/family.ts`)
+
+A family is an email address with a paid order; there are no accounts or passwords. `POST /api/orders/find` queues one
+`customer-family` email on the newest order. Its link (`family-link:<sha256>`, 24 h) works once and opens a page with a
+button, so a mail scanner doesn't use it up. The button (`POST /api/family/open`) trades it for an HttpOnly cookie
+(`family-session:<sha256>`, 30 days). Only hashes are stored. `GET /api/family` reads the orders each time, so an erased or
+refunded order disappears at once; it returns the movie's pictures as signed addresses (1 h), never the photos or the email.
+
 ### Spend control (task 01)
 
 - `src/lib/budget.ts` keeps two daily pots in US cents: `free` (`DAILY_BUDGET_USD`, default $10) and `studio`
@@ -448,6 +456,7 @@ See `.env.example`. Secrets are set by the owner in Vercel, per environment (Pro
 | `STUDIO_KEY` | Locks the studio tools behind `/studio`; opens the order desk; signs the fal webhook |
 | `PRODUCTION_CAP_USD`, `CRON_SECRET`, `FAL_COMPOSE_MODEL` | Per-order AI ceiling; the daily worker; the master's compose model |
 | `SALES_PAUSED`, `NEXT_PUBLIC_PACK_ENABLED` | Sales kill switch; turn the 3-movie pack on |
+| `NEXT_PUBLIC_FAMILY` | `1` turns on "My movies" (`/family`) and points "Find my order" to it; needs Resend, since the only way in is an emailed link |
 | `NEXT_PUBLIC_PACK_PRICE_TEST`, `NEXT_PUBLIC_GIFTS` | `on` starts the $69/$79 pack test; `0` hides gifts (on by default) |
 | `FFMPEG_PATH` | Optional ffmpeg binary for trailer videos (default: `ffmpeg-static`) |
 | `NEXT_PUBLIC_SAMPLE_VIDEO_URL`, `NEXT_PUBLIC_SAMPLE_POSTER_URL`, `NEXT_PUBLIC_SAMPLE_CAPTIONS_URL` | The landing page's real movie sample (https only; captions as WebVTT). Publish only with the family's written permission |

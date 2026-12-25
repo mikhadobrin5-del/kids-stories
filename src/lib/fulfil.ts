@@ -1,8 +1,9 @@
 import "server-only";
 import { Resend } from "resend";
-import { BRAND, MOVIE, OFFERS, SUPPORT_EMAIL, usd } from "@/lib/offers";
+import { BRAND, FAMILY_ENABLED, MOVIE, OFFERS, SUPPORT_EMAIL, usd } from "@/lib/offers";
 import { type Order, type OutboxItem, getOrder, itemKey, orderNumber, updateOrder } from "@/lib/orders";
 import { creditFor, remaining } from "@/lib/credits";
+import { familyLink } from "@/lib/family";
 import { toUrl } from "@/lib/storage";
 import { getStory } from "@/lib/stories";
 
@@ -137,7 +138,9 @@ export function movieEmail(order: Order, item: OutboxItem, s = site()): Mail | n
     subject,
     text:
       `${lead}\n\nWatch and download it here: ${s}/watch?t=${token}\n` +
-      `The link is private: share it only with people you trust. If it gets out, reply and we'll replace it.\n\n` +
+      `The link is private: share it only with people you trust. If it gets out, reply and we'll replace it.\n` +
+      (FAMILY_ENABLED ? `All your movies and their pictures in one place: ${s}/family\n` : "") +
+      `\n` +
       `Not quite right? Reply within ${MOVIE.refundDays} days of delivery with your order number (${num}), ` +
       `and we'll fix it or refund you in full, whichever you prefer.` +
       signoff(),
@@ -168,6 +171,20 @@ export function lookupEmail(order: Order, s = site()): Mail | null {
       `Order status: ${s}/success?order=${order.id}\n` +
       (token ? `Watch and download the movie: ${s}/watch?t=${token}\n` : "") +
       `\nDidn't ask for this? You can ignore this email: we only send it to the address the order was placed with.` +
+      signoff(),
+  };
+}
+
+/** "My movies": the one-time sign-in link, only to the address the orders were placed with. */
+export async function familyEmail(order: Order, s = site()): Promise<Mail | null> {
+  if (!order.email || order.erasedAt) return null;
+  return {
+    to: order.email,
+    subject: "Your link to My movies",
+    text:
+      `Open your movies here: ${s}/family?k=${await familyLink(order.email)}\n\n` +
+      `The link works once, for the next 24 hours. After that this device stays signed in for 30 days, and you can always ask for a new link.\n\n` +
+      `Didn't ask for this? You can ignore this email: nobody can open the page without it.` +
       signoff(),
   };
 }
@@ -260,6 +277,8 @@ async function compose(order: Order, item: OutboxItem): Promise<Mail | null> {
       return refundEmail(order, item);
     case "customer-lookup":
       return lookupEmail(order);
+    case "customer-family":
+      return familyEmail(order);
     case "customer-credit-reminder":
       return creditReminderEmail(order);
     default:

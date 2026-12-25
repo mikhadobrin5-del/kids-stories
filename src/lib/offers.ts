@@ -20,6 +20,11 @@ export const OFFERS_ON_SALE: OfferKey[] = PACK_ENABLED ? ["single", "pack3"] : [
 /** Gift purchases (task 15): on wherever ordering is open; NEXT_PUBLIC_GIFTS=0 hides them. */
 export const GIFTS_ENABLED = process.env.NEXT_PUBLIC_GIFTS !== "0";
 
+/** "My movies": one page with everything a family bought, opened by an emailed link. Off unless NEXT_PUBLIC_FAMILY=1. */
+export const FAMILY_ENABLED = process.env.NEXT_PUBLIC_FAMILY === "1";
+/** Where a family finds what it ordered: the header, the footer and the FAQ link here. */
+export const MY_ORDERS = FAMILY_ENABLED ? { href: "/family", label: "My movies" } : { href: "/order", label: "Find my order" };
+
 /**
  * The pack's price test (task 14): $69 against $79 under the same conditions, a stable group per anonymous visitor
  * (same split as the frames test). Off unless NEXT_PUBLIC_PACK_PRICE_TEST=on; off, the pack is $69.
