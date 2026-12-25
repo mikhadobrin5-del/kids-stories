@@ -50,6 +50,8 @@ export function faststart(film: Uint8Array): Uint8Array {
   const media = top?.find((x) => x.type === "mdat");
   if (!top || !index || !media || index.at < media.at || top.some((x) => x.type === "moof")) return film;
   const moov = film.slice(index.at, index.at + index.size);
+  // An index that states no size ("up to the end of the file") would swallow the film once it is in front of it.
+  if (new DataView(moov.buffer).getUint32(0) !== index.size) return film;
   const moved = (address: number) => address >= media.at && address < index.at;
   if (!shiftAddresses(new DataView(moov.buffer), 8, moov.length, index.size, moved)) return film;
   const out = new Uint8Array(film.length);

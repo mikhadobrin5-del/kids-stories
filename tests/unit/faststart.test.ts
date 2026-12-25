@@ -21,6 +21,12 @@ const order = (b: Uint8Array) => {
   for (let at = 0; at < b.length; at += v.getUint32(at)) out.push(String.fromCharCode(...b.slice(at + 4, at + 8)));
   return out;
 };
+const lastBox = (b: Uint8Array) => {
+  const v = new DataView(b.buffer, b.byteOffset, b.byteLength);
+  let at = 0;
+  while (at + v.getUint32(at) < b.length) at += v.getUint32(at);
+  return b.length - at;
+};
 /** What a player decodes: a checksum of every frame and every bit of sound. */
 const decoded = (b: Uint8Array, name: string) => {
   writeFileSync(file(name), b);
@@ -48,6 +54,9 @@ describe("faststart: a film whose index comes first", () => {
     const fast = film("fast.mp4", "-movflags", "+faststart");
     const pieces = film("pieces.mp4", "-movflags", "frag_keyframe+empty_moov");
     const late = film("late2.mp4");
-    for (const b of [fast, pieces, late.slice(0, late.length - 50), new Uint8Array([1, 2, 3]), new Uint8Array()]) expect(faststart(b)).toBe(b);
+    const open = late.slice(); // its index says "up to the end of the file" instead of its size
+    open.fill(0, open.length - lastBox(open), open.length - lastBox(open) + 4);
+    expect(decoded(open, "open.mp4")).toBe(decoded(late, "late3.mp4")); // a valid film all the same
+    for (const b of [fast, pieces, open, late.slice(0, late.length - 50), new Uint8Array([1, 2, 3]), new Uint8Array()]) expect(faststart(b)).toBe(b);
   });
 });
