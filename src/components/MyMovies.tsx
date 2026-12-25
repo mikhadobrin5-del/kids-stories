@@ -23,6 +23,7 @@ export default function MyMovies() {
   const router = useRouter();
   const [view, setView] = useState<View>({ is: "loading" });
   const [busy, setBusy] = useState(false);
+  const [stillIn, setStillIn] = useState(false);
 
   useEffect(() => {
     if (link) return; // an emailed link: signs in only when the family presses the button
@@ -46,8 +47,12 @@ export default function MyMovies() {
   };
 
   const leave = async () => {
-    await fetch("/api/family", { method: "DELETE" }).catch(() => null);
-    setView({ is: "out", note: "You're signed out on this device." });
+    setBusy(true);
+    const r = await fetch("/api/family", { method: "DELETE" }).catch(() => null);
+    setBusy(false);
+    // Never "signed out" on a guess: on a shared device the next person would open the page and see the movies.
+    setStillIn(!r?.ok);
+    if (r?.ok) setView({ is: "out", note: "You're signed out on this device." });
   };
 
   if (link && view.is === "loading")
@@ -128,7 +133,12 @@ export default function MyMovies() {
           )}
         </article>
       ))}
-      <button type="button" onClick={leave} className="mx-auto min-h-11 text-sm font-bold text-muted underline">
+      {stillIn && (
+        <p role="alert" className="text-center text-sm font-bold text-accent">
+          We couldn&apos;t sign you out, so this device can still open your movies. Please try again.
+        </p>
+      )}
+      <button type="button" onClick={leave} disabled={busy} className="mx-auto min-h-11 text-sm font-bold text-muted underline disabled:opacity-60">
         Sign out on this device
       </button>
     </div>

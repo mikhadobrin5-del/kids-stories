@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { POST as find } from "@/app/api/orders/find/route";
 import { DELETE, GET } from "@/app/api/family/route";
 import { POST as open } from "@/app/api/family/open/route";
+import { issueCredit } from "@/lib/credits";
 import { familyLink } from "@/lib/family";
 import { familyEmail } from "@/lib/fulfil";
 import { MemoryKv, setKvForTests } from "@/lib/kv";
@@ -42,7 +43,7 @@ const signIn = async (email = content.email) => {
   const r = await open(req("POST", { k: await familyLink(email) }));
   return { status: r.status, cookie: (r.headers.get("set-cookie") ?? "").split(";")[0], header: r.headers.get("set-cookie") ?? "" };
 };
-const items = async (cookie: string) => (await (await GET(req("GET", undefined, cookie))).json()).items as { child: string; watch: string; stage: string; pictures: { url: string }[] }[];
+const items = async (cookie: string) => (await (await GET(req("GET", undefined, cookie))).json()).items as { child: string; watch: string; stage: string; code: unknown; pictures: { url: string }[] }[];
 
 let id = "";
 beforeEach(async () => {
@@ -113,6 +114,21 @@ describe("My movies: what the family sees", () => {
     expect((await items(cookie))[0]).toMatchObject({ stage: "ready", watch: `/watch?t=${"t".repeat(32)}` });
     await set("2026-12-24T01:00:00Z");
     expect((await items(cookie))[0]).toMatchObject({ stage: "making", watch: "" });
+  });
+
+  it("a pack's code only while it still pays for a movie", async () => {
+    const { cookie } = await signIn();
+    const shown = async (code: string, days: number, revokedAt: string | null = null) => {
+      await issueCredit(code, {
+        v: 1, kind: "pack", movies: 3, used: [{ order: id, at: "2026-01-01T00:00:00Z" }], email: content.email, source: id,
+        paidAt: "2026-01-01T00:00:00Z", expiresAt: new Date(Date.now() + days * 86_400_000).toISOString(), remindedAt: null, revokedAt, livemode: false,
+      });
+      await updateOrder(id, (o) => ({ ...o, credit: { code } }));
+      return (await items(cookie))[0].code;
+    };
+    expect(await shown("PK-AAAA-AAAA-AAAA", 1)).toEqual({ value: "PK-AAAA-AAAA-AAAA", left: 2 });
+    expect(await shown("PK-BBBB-BBBB-BBBB", 1, "2026-02-01T00:00:00Z")).toBeNull();
+    expect(await shown("PK-CCCC-CCCC-CCCC", -1)).toBeNull();
   });
 
   it("nothing of an order that was refunded or erased, even in an open session", async () => {

@@ -1,6 +1,6 @@
 import "server-only";
 import { createHash, randomBytes } from "node:crypto";
-import { creditFor, remaining } from "@/lib/credits";
+import { creditFor, isExpired, remaining } from "@/lib/credits";
 import { kv } from "@/lib/kv";
 import { emailHash, familyOrders } from "@/lib/lookup";
 import { type Order, orderNumber } from "@/lib/orders";
@@ -87,7 +87,7 @@ async function item(o: Order): Promise<FamilyItem> {
     })),
   );
   const credit = !gift && o.credit?.code ? await creditFor(o.credit.code) : null;
-  const left = credit && !credit.revokedAt ? remaining(credit) : 0;
+  const left = credit && !credit.revokedAt && !isExpired(credit) ? remaining(credit) : 0;
   return {
     number: orderNumber(o.id),
     kind: gift ? "gift" : "movie",
