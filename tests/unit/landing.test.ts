@@ -58,7 +58,7 @@ describe("landing page (task 09)", () => {
     expect(page).toContain("▶ Watch a real movie sample");
     expect(page).toMatch(/<video[^>]*muted=""/);
     expect(page).toContain('kind="captions"');
-    expect(page).toContain("Play with sound");
+    expect(page).toContain("Play the movie with sound");
     expect(page).not.toContain("autoPlay");
   });
 

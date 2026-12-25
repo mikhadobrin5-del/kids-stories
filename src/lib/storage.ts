@@ -2,6 +2,7 @@ import "server-only";
 import { CopyObjectCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, ListObjectVersionsCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
 import { falClient, isFalUrl } from "@/lib/ai";
+import { faststart } from "@/lib/faststart";
 
 // Asset references passed between browser and server:
 //   "b2:<key>"  — a private object in our Backblaze B2 bucket (preferred)
@@ -12,7 +13,7 @@ const KEY = /^(photos|previews)\/[0-9a-f-]{16,64}\.(jpg|png|webp|mp4|mp3|wav)$/;
 // A paid order's files. Never accepted from a browser (isRef rejects them): only the server makes and reads them.
 const ORDER_KEY = /^orders\/ord_[0-9a-f]{20}\/[a-z0-9-]{1,60}\.(jpg|png|webp|mp4|mp3)$/;
 // The site's own pictures and sample film (src/lib/site-files.ts). No lifecycle rule covers site/, so they stay.
-const SITE_KEY = /^site\/[0-9a-f]{16}\.(jpg|png|webp|mp4|vtt)$/;
+const SITE_KEY = /^site\/[0-9a-f]{16}\.(jpg|png|webp|fast\.mp4|vtt)$/;
 /** A fal request id, as preview jobs are named in the bucket. */
 export const JOB_ID = /^[0-9a-f-]{16,64}$/;
 export const isOrderRef = (ref: unknown): boolean => typeof ref === "string" && ref.startsWith("b2:") && ORDER_KEY.test(ref.slice(3));
@@ -61,7 +62,8 @@ const TYPES: Record<string, string> = { jpg: "image/jpeg", png: "image/png", web
 
 async function put(key: string, body: Uint8Array, contentType: string): Promise<string> {
   const store = b2()!;
-  await store.client.send(new PutObjectCommand({ Bucket: store.bucket, Key: key, Body: body, ContentType: contentType }));
+  const file = contentType === TYPES.mp4 ? faststart(body) : body; // every film we keep starts without waiting for its end
+  await store.client.send(new PutObjectCommand({ Bucket: store.bucket, Key: key, Body: file, ContentType: contentType }));
   return `b2:${key}`;
 }
 
@@ -111,7 +113,7 @@ export async function keepOrderFile(orderId: string, name: string, url: string, 
 /** One of the site's own files from our bucket (copied there from `source` the first time), as a b2 reference. */
 export async function keepSiteFile(name: string, source: string): Promise<string> {
   const store = b2();
-  const key = `site/${name}`;
+  const key = `site/${name.replace(/\.mp4$/, ".fast.mp4")}`; // "fast": copied after the index was moved to the front
   if (!store || !SITE_KEY.test(key)) throw new Error(`site file: ${store ? "bad name" : "B2 is not configured"}`);
   const there = await store.client.send(new HeadObjectCommand({ Bucket: store.bucket, Key: key })).then(
     () => true,
