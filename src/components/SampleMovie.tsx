@@ -80,6 +80,7 @@ export default function SampleMovie({ sample, title }: { sample: Sample; title: 
     if (!v) return;
     onScreen.current = true;
     if (!v.paused && !v.muted) {
+      if (!v.currentTime) return; // still loading: an impatient second tap must not stop a film that is about to start
       stopped.current = true;
       return v.pause();
     }
