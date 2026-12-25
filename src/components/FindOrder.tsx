@@ -4,7 +4,7 @@ import { useState } from "react";
 
 // The "Find my order" form. Whatever the address, it says the same thing: the link goes only to an address that
 // placed an order, so the page never tells anyone whether an address ordered.
-export default function FindOrder() {
+export default function FindOrder({ button = "Email me my order" }: { button?: string }) {
   const [email, setEmail] = useState("");
   const [state, setState] = useState<"idle" | "sending" | "sent">("idle");
   const [error, setError] = useState("");
@@ -48,7 +48,7 @@ export default function FindOrder() {
         </p>
       )}
       <button type="submit" disabled={state === "sending"} className="btn btn-primary w-full text-lg disabled:opacity-60">
-        {state === "sending" ? "Sending…" : "Email me my order"}
+        {state === "sending" ? "Sending…" : button}
       </button>
     </form>
   );

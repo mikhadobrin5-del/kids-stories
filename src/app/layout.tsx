@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
 import Link from "next/link";
 import { Fredoka, Nunito } from "next/font/google";
-import { BRAND, COMPANY, GIFTS_ENABLED, SUPPORT_EMAIL } from "@/lib/offers";
+import { BRAND, COMPANY, GIFTS_ENABLED, MY_ORDERS, SUPPORT_EMAIL } from "@/lib/offers";
 import { sales } from "@/lib/sales";
 import "./globals.css";
 
@@ -51,8 +51,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
                 FAQ
               </Link>
               {/* The page's own button is the one call to action; the header only helps a family find its order. */}
-              <Link href="/order" className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-extrabold text-accent hover:text-foreground">
-                Find my order
+              <Link href={MY_ORDERS.href} className="inline-flex min-h-11 items-center rounded-full px-3 text-sm font-extrabold text-accent hover:text-foreground">
+                {MY_ORDERS.label}
               </Link>
             </nav>
           </div>
@@ -70,8 +70,8 @@ export default function RootLayout({ children }: LayoutProps<"/">) {
               <Link href="/#faq" className="hover:text-foreground">
                 FAQ
               </Link>
-              <Link href="/order" className="hover:text-foreground">
-                Find my order
+              <Link href={MY_ORDERS.href} className="hover:text-foreground">
+                {MY_ORDERS.label}
               </Link>
               {GIFTS_ENABLED && sales().open && (
                 <Link href="/gift" className="hover:text-foreground">

@@ -18,7 +18,7 @@ function same(a: string, b: string): boolean {
   return x.length === y.length && timingSafeEqual(x, y);
 }
 
-function cookie(request: Request, name: string): string {
+export function cookie(request: Request, name: string): string {
   const raw = request.headers.get("cookie") ?? "";
   for (const part of raw.split(";")) {
     const [k, ...v] = part.trim().split("=");

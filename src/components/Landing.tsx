@@ -2,7 +2,7 @@ import Link from "next/link";
 import PackPrice from "@/components/PackPrice";
 import SampleMovie from "@/components/SampleMovie";
 import StickyCta from "@/components/StickyCta";
-import { GIFTS_ENABLED, MOVIE, MOVIE_POINTS, OFFERS, PACK_ENABLED, usd } from "@/lib/offers";
+import { GIFTS_ENABLED, MOVIE, MOVIE_POINTS, MY_ORDERS, OFFERS, PACK_ENABLED, usd } from "@/lib/offers";
 import { CLOSED_NOTE } from "@/lib/sales";
 import { siteFile, siteSample } from "@/lib/site-files";
 import { STORIES, type Story } from "@/lib/stories";
@@ -349,8 +349,8 @@ export default function Landing({ open, story }: { open: boolean; story?: Story 
         </div>
         <div className="card mt-6 flex flex-col items-center justify-between gap-3 p-5 text-center sm:flex-row sm:text-left">
           <p className="font-extrabold">Already ordered a movie?</p>
-          <Link href="/order" className="btn btn-ghost w-full sm:w-auto">
-            Find my order
+          <Link href={MY_ORDERS.href} className="btn btn-ghost w-full sm:w-auto">
+            {MY_ORDERS.label}
           </Link>
         </div>
         {GIFTS_ENABLED && open && (

@@ -1,10 +1,12 @@
 import type { Metadata } from "next";
+import { redirect } from "next/navigation";
 import FindOrder from "@/components/FindOrder";
-import { SUPPORT_EMAIL } from "@/lib/offers";
+import { FAMILY_ENABLED, SUPPORT_EMAIL } from "@/lib/offers";
 
 export const metadata: Metadata = { title: "Find my order", robots: { index: false } };
 
 export default function FindOrderPage() {
+  if (FAMILY_ENABLED) redirect("/family");
   return (
     <div className="mx-auto max-w-md px-4 py-12 text-center">
       <h1 className="font-display text-3xl font-bold sm:text-4xl">Find my order</h1>
