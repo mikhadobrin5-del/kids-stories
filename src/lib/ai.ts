@@ -83,6 +83,13 @@ export function avatarPrompt(look: Look, photos: number, age: number | null = nu
   );
 }
 
+const FRAMING =
+  "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
+  // Parent ratings (Dec 2026): frames with a calm face toward the camera were recognised; big grins, raised arms,
+  // turned heads and coloured light on the face were not.
+  "Frame the hero in a medium shot (waist or knees up), face sharp, fully visible and in soft natural light: nothing covers, shadows or tints the face. " +
+  "Calm, natural expression; if the scene is joyful, show it with the world around the hero, not with a big open-mouthed grin. ";
+
 export function scenePrompt(scene: string, outfit: string, look: Look, photos: number, age: number | null = null): string {
   const real = photos > 1 ? `Images 2 to ${photos + 1} are real photos` : "Image 2 is a real photo";
   return (
@@ -90,12 +97,37 @@ export function scenePrompt(scene: string, outfit: string, look: Look, photos: n
     `${real} of the same child: match the face to the real photo${photos > 1 ? "s" : ""} exactly. ` +
     `Render one wide cinematic frame from their movie: ${scene}. ` +
     `In this movie the hero always wears ${outfit}. Do not reuse the clothes from the portrait or the photos. ` +
-    "The hero is clearly visible, large enough in the frame to recognize, with the face turned toward the camera. " +
-    // Parent ratings (Dec 2026): frames with a calm face toward the camera were recognised; big grins, raised arms,
-    // turned heads and coloured light on the face were not.
-    "Frame the hero in a medium shot (waist or knees up), face sharp, fully visible and in soft natural light: nothing covers, shadows or tints the face. " +
-    "Calm, natural expression; if the scene is joyful, show it with the world around the hero, not with a big open-mouthed grin. " +
-    `${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
+    `${FRAMING}${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
+  );
+}
+
+// The hero sheet: four portraits a parent approves once. Later frames are painted from them alone, so a family's
+// photos can be deleted and the hero still comes back the same.
+export const SHEET_POSES = [
+  { key: "front", view: "head and shoulders, facing the camera straight on, calm neutral expression" },
+  { key: "turned", view: "head and shoulders, head turned about 45 degrees to the side, both eyes visible, calm expression" },
+  { key: "smile", view: "head and shoulders, facing the camera, gentle natural smile" },
+  { key: "full", view: "full body from head to feet, standing straight, facing the camera, arms relaxed" },
+] as const;
+
+/** One portrait of the sheet, painted from the real photos (images 1..n) and the approved portrait (the last image). */
+export function sheetPrompt(view: string, look: Look, photos: number, age: number | null = null): string {
+  return (
+    `${photosLabel(photos)} ` +
+    "The LAST image is the hero's approved movie portrait. Paint one reference portrait of this same child for a character sheet: " +
+    `${view}. Plain white T-shirt, plain light grey background, soft even daylight, nothing covering the face. ` +
+    `Match the face, hair colour and hairstyle to the real photos exactly. ${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
+  );
+}
+
+/** A movie frame painted from the approved sheet only (images 1..n): no photos needed. */
+export function sheetScenePrompt(scene: string, outfit: string, look: Look, portraits: number, age: number | null = null): string {
+  return (
+    `Images 1 to ${portraits} are the hero's approved reference portraits: the same child from the front, turned, smiling and full height. ` +
+    "Match the face, hair and build to them exactly, but do NOT reuse their clothes or background. " +
+    `Render one wide cinematic frame from their movie: ${scene}. ` +
+    `In this movie the hero always wears ${outfit}. ` +
+    `${FRAMING}${ageLine(age)}${IDENTITY} ${STYLE[look]} ${CLEAN}`
   );
 }
 
