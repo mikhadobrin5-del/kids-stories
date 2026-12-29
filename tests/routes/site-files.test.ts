@@ -68,7 +68,7 @@ describe("the site's own pictures and sample film", () => {
     const s = siteSample()!;
     const film = await get(s.video);
     expect(film.status).toBe(302);
-    expect(film.headers.get("location")).toMatch(/^https:\/\/bucket\.test\/site\/[0-9a-f]{16}\.mp4\?signed$/);
+    expect(film.headers.get("location")).toMatch(/^https:\/\/bucket\.test\/site\/[0-9a-f]{16}\.fast\.mp4\?signed$/);
     expect(s.captions).toMatch(/^\/api\/site\/[0-9a-f]{16}\.vtt$/);
     expect((await get(s.captions)).status).toBe(200);
   });
