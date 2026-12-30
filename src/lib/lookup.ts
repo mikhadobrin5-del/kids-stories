@@ -15,7 +15,10 @@ export const LOOKUPS_PER_DAY = 2;
 const DAY_MS = 24 * 3600_000;
 
 export const normalEmail = (email: string) => email.trim().toLowerCase();
-const KEY = (email: string) => `orders:email:${createHash("sha256").update(`order-email:${normalEmail(email)}`).digest("hex").slice(0, 40)}`;
+/** What stands for a family's address wherever the address itself isn't needed. */
+export const emailHash = (email: string) => createHash("sha256").update(`order-email:${normalEmail(email)}`).digest("hex").slice(0, 40);
+const LIST = (hash: string) => `orders:email:${hash}`;
+const KEY = (email: string) => LIST(emailHash(email));
 
 async function edit(email: string, change: (ids: string[]) => string[] | null): Promise<void> {
   const key = KEY(email);
@@ -65,4 +68,30 @@ export async function requestOrderLinks(email: string, now = Date.now()): Promis
     if (r?.changed) queued.push(id);
   }
   return queued;
+}
+
+/** The paid orders of the family behind this address hash, newest first. Erased and refunded ones are left out. */
+export async function familyOrders(hash: string): Promise<Order[]> {
+  const raw = await kv().get(LIST(hash));
+  const orders = await Promise.all((raw ? (JSON.parse(raw) as string[]) : []).map((id) => getOrder(id)));
+  return orders.filter((o): o is Order => !!o && emailHash(o.email) === hash && findable(o, o.email));
+}
+
+/** Sign-in emails per address per day. */
+export const FAMILY_LINKS_PER_DAY = 5;
+
+/**
+ * Queues one "My movies" sign-in email to this address, if it has a paid order (the email goes through the newest
+ * one's outbox). Returns that order's id for the caller to send; the visitor is never told.
+ */
+export async function requestFamilyLink(email: string, now = Date.now()): Promise<string | null> {
+  const [newest] = await familyOrders(emailHash(email));
+  if (!newest) return null;
+  const r = await updateOrder(newest.id, (o) => {
+    if (!findable(o, email)) return null;
+    const sent = o.outbox.filter((x) => x.kind === "customer-family");
+    if (sent.filter((x) => now - Date.parse(x.queuedAt ?? "") < DAY_MS).length >= FAMILY_LINKS_PER_DAY) return null;
+    return { ...o, outbox: withEmail(o, "customer-family", `customer-family:${sent.length + 1}`) };
+  });
+  return r?.changed ? newest.id : null;
 }

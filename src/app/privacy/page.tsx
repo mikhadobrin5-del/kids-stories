@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import LegalPage from "@/components/LegalPage";
 import SupportEmail from "@/components/SupportEmail";
-import { BRAND, COMPANY } from "@/lib/offers";
+import { BRAND, COMPANY, FAMILY_ENABLED } from "@/lib/offers";
 
 export const metadata: Metadata = { title: "Privacy Policy" };
 
@@ -50,6 +50,7 @@ export default function Privacy() {
         Your browser also keeps your in-progress preview on your own device (local storage) so you can pick up where
         you left off. When we compare two versions of the preview, it also keeps a random number there, so you see the
         same version each time; we count anonymously how each version does, never with your name, email or photos.
+        {FAMILY_ENABLED && " When you open My movies from the link we email you, a cookie keeps you signed in on that device for 30 days, or until you sign out."}{" "}
         We don&apos;t use advertising cookies.
       </p>
 
